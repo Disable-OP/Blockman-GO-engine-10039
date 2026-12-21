@@ -8,7 +8,7 @@ android {
     defaultConfig {
         applicationId "com.sandboxol.blockmango"
         minSdkVersion 14
-        targetSdkVersion 22
+        targetSdkVersion 24
         versionCode 16
         versionName "0.2.16"
 
