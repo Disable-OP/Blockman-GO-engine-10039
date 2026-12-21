@@ -45,6 +45,7 @@ on:
         options:
           - armeabi-v7a
           - x86
+          - arm64-v8a
       skip_deps:
         description: 'Skip the third-party deps build step (use cached/prebuilt libs)'
         required: false
