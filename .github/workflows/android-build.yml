@@ -60,9 +60,9 @@ on:
         default: false
         type: boolean
       import_minigames:
-        description: 'Download and stage the supplied BedWars, SkyBlock, and Jail Break packages'
+        description: 'Download and stage external BedWars, SkyBlock, and Jail Break packages'
         required: false
-        default: true
+        default: false
         type: boolean
 
 # Cancel any previous manual run when a new one is started.
@@ -435,7 +435,7 @@ jobs:
           find "$DEST" -type f | wc -l
 
       - name: Discover, download, and stage all minigame archives
-        if: github.event_name != 'workflow_dispatch' || github.event.inputs.import_minigames == 'true'
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.import_minigames == 'true'
         working-directory: .
         run: |
           set -euo pipefail
@@ -591,6 +591,16 @@ jobs:
             Media/GUI/imageset/background.png; do
             test -s "$ROOT/$file" || { echo "ERROR: required UI resource missing: $file"; exit 1; }
           done
+          for file in \
+            Media/GUI/UI/JailBreakRoleChoice.json \
+            Script/g1001_g1030/JailBreak/src/ScriptMain.lua; do
+            test -s "$ROOT/$file" || { echo "ERROR: local JailBreak resource missing: $file"; exit 1; }
+          done
+          grep -q 'JailBreakLocalMode = true' \
+            "$ROOT/Script/g1001_g1030/JailBreak/src/ScriptMain.lua" || {
+              echo "ERROR: JailBreak local mode is not enabled in staged assets"
+              exit 1
+            }
           if find "$ROOT" -iname '*discord*' -print -quit | grep -q .; then
             echo "ERROR: Discord-named resource found in staged assets"
             find "$ROOT" -iname '*discord*' -print
@@ -652,6 +662,22 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '8'
+
+      - name: Create temporary sideload signing key
+        run: |
+          set -euo pipefail
+          KEYSTORE="$RUNNER_TEMP/android-sideload.jks"
+          STORE_PASSWORD="$(openssl rand -hex 24)"
+          keytool -genkeypair -noprompt \
+            -keystore "$KEYSTORE" \
+            -storepass "$STORE_PASSWORD" \
+            -keypass "$STORE_PASSWORD" \
+            -alias android-sideload \
+            -dname "CN=Android Sideload Testing" \
+            -keyalg RSA -keysize 2048 -validity 3650
+          echo "::add-mask::$STORE_PASSWORD"
+          echo "ANDROID_TEST_KEYSTORE=$KEYSTORE" >> "$GITHUB_ENV"
+          echo "ANDROID_TEST_STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
       - name: Cache Gradle 4.10.2 distribution
         id: gradle-dist-cache
         uses: actions/cache@v4
@@ -704,11 +730,15 @@ jobs:
             echo "ERROR: APK does not contain lib/$ABI/libBlockMan.so"
             exit 1
           }
+          unzip -Z1 "$APK" | grep -Fx "lib/$ABI/libGameServer.so" >/dev/null || {
+            echo "ERROR: APK does not contain lib/$ABI/libGameServer.so"
+            exit 1
+          }
           unzip -Z1 "$APK" | grep -Fx "lib/$ABI/libgnustl_shared.so" >/dev/null || {
             echo "ERROR: APK does not contain lib/$ABI/libgnustl_shared.so"
             exit 1
           }
-          echo "Verified native ABI: $ABI"
+          echo "Verified native libraries for ABI: $ABI"
 
       # ----------------------------------------------------------------
       # Step 8: Upload artifacts. Names are STABLE (no run_id suffix) so
@@ -721,7 +751,7 @@ jobs:
           name: blockman-go-apk
           path: |
             engine-main/client/Shells/Android/Blockmango/app/build/outputs/apk/**/*.apk
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 30
           overwrite: true
 

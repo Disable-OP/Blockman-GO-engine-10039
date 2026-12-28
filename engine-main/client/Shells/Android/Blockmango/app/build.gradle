@@ -32,10 +32,16 @@ android {
 
     signingConfigs {
         release {
-            storeFile file('blockmango.keystore')
-            storePassword '111111'
-            keyAlias 'fbzz'
-            keyPassword '111111'
+            // Sideload builds use a short-lived test key supplied by the
+            // runner. Never package the repository's legacy signing key.
+            def testKeystore = System.getenv('ANDROID_TEST_KEYSTORE')
+            def testStorePassword = System.getenv('ANDROID_TEST_STORE_PASSWORD')
+            if (testKeystore && testStorePassword) {
+                storeFile file(testKeystore)
+                storePassword testStorePassword
+                keyAlias 'android-sideload'
+                keyPassword testStorePassword
+            }
         }
     }
 
