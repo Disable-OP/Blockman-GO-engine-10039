@@ -406,10 +406,10 @@ void Server::init(const RoomGameConfig& rgConfig)
         cfg.fAspectRadio = 9.0f / 16.0f;
 
 #if LORD_PLATFORM == LORD_PLATFORM_WINDOWS
-        String mapDir = String(m_config.testGameDataDir.c_str());
-        mapDir += "./map/";
-        mapDir += m_config.gameName.c_str();
-        mapDir += "/";
+        String mapDir = PathUtil::ConcatPath(m_config.testGameDataDir.c_str(), "map", m_config.gameName.c_str());
+        if (!PathUtil::IsEndWithSeperator(mapDir)) {
+                mapDir += PATH_SEPARATOR;
+        }
 #else
         String mapDir = String(m_config.mapDir.c_str());
         if (!PathUtil::IsEndWithSeperator(mapDir)) {
