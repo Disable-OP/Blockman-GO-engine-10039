@@ -604,6 +604,37 @@ jobs:
           test "$TOTAL_BYTES" -gt 1048576 || { echo "ERROR: staged resources are unexpectedly small ($TOTAL_BYTES bytes)"; exit 1; }
           echo "Game resources + UI checks passed."
 
+      # Package the many thousands of imported minigame files into one asset bundle.
+      # AGP 2.3.3's mergeReleaseAssets task exhausts the Gradle heap while indexing
+      # the expanded tree. Keep the payload in the APK without asking AGP to index
+      # every individual game file. Runtime extraction/wiring remains a separate task.
+      - name: Bundle imported minigame assets before Gradle
+        working-directory: engine-main/client/Shells/Android/Blockmango/app
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile
+          root = Path("src/main/assets")
+          games = root / "minigames"
+          bundle = root / "minigames-pack.zip"
+          if not games.is_dir():
+              raise SystemExit("ERROR: staged minigames directory missing")
+          files = [p for p in games.rglob("*") if p.is_file()]
+          if not files:
+              raise SystemExit("ERROR: staged minigames directory is empty")
+          print(f"Bundling {len(files)} minigame files into {bundle}")
+          with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1, allowZip64=True) as zf:
+              for path in files:
+                  zf.write(path, path.relative_to(root).as_posix())
+          print(f"Bundle size: {bundle.stat().st_size:,} bytes")
+          # Remove only the expanded staging tree; its full contents are preserved in the ZIP.
+          import shutil
+          shutil.rmtree(games)
+          print("Removed expanded minigames tree to reduce Gradle asset-merger memory use.")
+          PY
+          unzip -t src/main/assets/minigames-pack.zip | tail -n 2
+
       # ----------------------------------------------------------------
       # Step 7: Build the APK via Gradle.
       # The Gradle wrapper (gradlew) uses Java's HttpsURLConnection to
