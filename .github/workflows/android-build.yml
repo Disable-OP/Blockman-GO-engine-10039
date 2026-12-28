@@ -43,6 +43,7 @@ on:
         default: 'armeabi-v7a'
         type: choice
         options:
+          - arm64-v8a
           - armeabi-v7a
           - x86
       skip_deps:
@@ -70,6 +71,8 @@ jobs:
     env:
       NDK_VERSION: r17c
       ABI: ${{ github.event.inputs.abi || 'armeabi-v7a' }}
+      # 64-bit Android ABIs require API level 21 or newer.
+      ANDROID_PLATFORM: ${{ github.event.inputs.abi == 'arm64-v8a' && 'android-21' || 'android-14' }}
       BUILD_TYPE: ${{ github.event.inputs.build_type || 'Debug' }}
       # ccache config: 500 MB cap (enough for the whole project), use
       # compiler_hash for uniqueness, compress storage.
@@ -227,7 +230,7 @@ jobs:
         run: |
           set -o pipefail
           echo "Building third-party deps for $ABI..."
-          $NDK_ROOT/ndk-build NDK_DEBUG=0 APP_ABI=$ABI APP_PLATFORM=android-14 APP_STL=gnustl_static 2>&1 | tee deps-build.log
+          $NDK_ROOT/ndk-build NDK_DEBUG=0 APP_ABI=$ABI APP_PLATFORM=$ANDROID_PLATFORM APP_STL=gnustl_static 2>&1 | tee deps-build.log
           echo "=== Deps build artifacts ==="
           find . -name "*.a" | head -20
 
@@ -239,7 +242,7 @@ jobs:
         run: |
           set -o pipefail
           echo "Building engine core for $ABI..."
-          $NDK_ROOT/ndk-build NDK_DEBUG=0 APP_ABI=$ABI APP_PLATFORM=android-14 APP_STL=gnustl_static 2>&1 | tee engine-build.log
+          $NDK_ROOT/ndk-build NDK_DEBUG=0 APP_ABI=$ABI APP_PLATFORM=$ANDROID_PLATFORM APP_STL=gnustl_static 2>&1 | tee engine-build.log
           find . -name "*.a" | head -20
 
       # ----------------------------------------------------------------
@@ -250,7 +253,7 @@ jobs:
         run: |
           set -o pipefail
           echo "Building shared libraries for $ABI..."
-          $NDK_ROOT/ndk-build NDK_DEBUG=0 APP_ABI=$ABI APP_PLATFORM=android-14 APP_STL=gnustl_static 2>&1 | tee libs-build.log
+          $NDK_ROOT/ndk-build NDK_DEBUG=0 APP_ABI=$ABI APP_PLATFORM=$ANDROID_PLATFORM APP_STL=gnustl_static 2>&1 | tee libs-build.log
           find . -name "*.a" | head -20
 
       # ----------------------------------------------------------------
@@ -263,7 +266,7 @@ jobs:
         run: |
           set -o pipefail
           echo "Building logic static lib for $ABI..."
-          $NDK_ROOT/ndk-build NDK_DEBUG=0 APP_ABI=$ABI APP_PLATFORM=android-14 APP_STL=gnustl_static 2>&1 | tee logic-build.log
+          $NDK_ROOT/ndk-build NDK_DEBUG=0 APP_ABI=$ABI APP_PLATFORM=$ANDROID_PLATFORM APP_STL=gnustl_static 2>&1 | tee logic-build.log
           find . -name "*.a" | head -20
 
       # ----------------------------------------------------------------
@@ -274,7 +277,7 @@ jobs:
         run: |
           set -o pipefail
           echo "Building client static lib for $ABI..."
-          $NDK_ROOT/ndk-build NDK_DEBUG=0 APP_ABI=$ABI APP_PLATFORM=android-14 APP_STL=gnustl_static 2>&1 | tee client-build.log
+          $NDK_ROOT/ndk-build NDK_DEBUG=0 APP_ABI=$ABI APP_PLATFORM=$ANDROID_PLATFORM APP_STL=gnustl_static 2>&1 | tee client-build.log
 
       # ----------------------------------------------------------------
       # Step 4.5: Build the final libBlockMan.so — links all static libs
@@ -307,7 +310,7 @@ jobs:
              ../../../../curl/Android/Lib/release/$ABI/libcurl.a
           echo "Copied libcurl.a to expected path"
           
-          $NDK_ROOT/ndk-build NDK_DEBUG=0 APP_ABI=$ABI APP_PLATFORM=android-14 APP_STL=gnustl_shared 2>&1 | tee link-build.log
+          $NDK_ROOT/ndk-build NDK_DEBUG=0 APP_ABI=$ABI APP_PLATFORM=$ANDROID_PLATFORM APP_STL=gnustl_shared 2>&1 | tee link-build.log
           echo "=== Final .so ==="
           find . -name "libBlockMan.so" -exec ls -la {} \;
 
@@ -325,7 +328,7 @@ jobs:
           cmake .. \
             -DCMAKE_TOOLCHAIN_FILE=$NDK_ROOT/build/cmake/android.toolchain.cmake \
             -DANDROID_ABI=$ABI \
-            -DANDROID_PLATFORM=android-14 \
+            -DANDROID_PLATFORM=$ANDROID_PLATFORM \
             -DANDROID_STL=gnustl_static \
             -DLORD_BUILD_PLATFORM_ANDROID=ON \
             -DCMAKE_BUILD_TYPE=$BUILD_TYPE \
