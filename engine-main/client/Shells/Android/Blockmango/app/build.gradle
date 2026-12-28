@@ -30,12 +30,17 @@ android {
 //        }
     }
 
+    // Release signing is supplied through GitHub Actions secrets or local
+    // environment variables. Never commit keystore passwords to source control.
     signingConfigs {
         release {
-            storeFile file('blockmango.keystore')
-            storePassword '111111'
-            keyAlias 'fbzz'
-            keyPassword '111111'
+            def keystorePath = System.getenv('ANDROID_KEYSTORE_FILE')
+            if (keystorePath != null && !keystorePath.isEmpty()) {
+                storeFile file(keystorePath)
+            }
+            storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: ''
+            keyAlias System.getenv('ANDROID_KEY_ALIAS') ?: ''
+            keyPassword System.getenv('ANDROID_KEY_PASSWORD') ?: ''
         }
     }
 
@@ -48,7 +53,7 @@ android {
     buildTypes {
         debug {
             minifyEnabled false
-            signingConfig signingConfigs.release
+            // Use Gradle's local debug keystore; no release credentials needed.
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.txt'
             jniDebuggable true
         }
