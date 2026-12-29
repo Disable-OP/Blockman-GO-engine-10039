@@ -52,6 +52,8 @@ android {
 
     buildTypes {
         debug {
+            // Install the development build alongside the official Blockman Go app.
+            applicationIdSuffix ".dev"
             minifyEnabled false
             // Use Gradle's local debug keystore; no release credentials needed.
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.txt'
