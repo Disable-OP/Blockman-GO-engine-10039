@@ -385,12 +385,12 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
 
     public String getResPath() {
         //return getSDCardPath() + "/" + ASSETS_NAME + "/";
-        return getDir(ASSETS_NAME, MODE_WORLD_WRITEABLE).getPath() + "/";
+        return getDir(ASSETS_NAME, MODE_PRIVATE).getPath() + "/";
     }
 
     private String getSDCardPath() {
         boolean sdCardExist = Environment.getExternalStorageState().equals(android.os.Environment.MEDIA_MOUNTED);
-        return (sdCardExist ? new File(Environment.getExternalStorageDirectory(), "SandBoxOL/BlockMan").getPath() : getDir("BlockMan", MODE_WORLD_WRITEABLE).getPath());
+        return (sdCardExist ? new File(Environment.getExternalStorageDirectory(), "SandBoxOL/BlockMan").getPath() : getDir("BlockMan", MODE_PRIVATE).getPath());
     }
 
     public String getMapPath() {
