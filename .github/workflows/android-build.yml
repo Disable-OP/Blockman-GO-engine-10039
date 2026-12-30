@@ -106,6 +106,48 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-26 build-tools;26.0.2'
 
+      # AGP 3.2.1's bundled SDK parser predates extension-level platform metadata.
+      # GitHub runners may contain Android 34x/35x/36.x packages that make it
+      # crash with NumberFormatException while configuring the project. This
+      # app compiles against API 26 and build-tools 26.0.2 only, so keep the
+      # SDK contents deterministic and remove unrelated newer package XML.
+      - name: Restrict Android SDK to legacy-compatible API 26 packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
+            echo "ERROR: Android SDK root is not configured."
+            exit 1
+          fi
+          test -s "$SDK_ROOT/platforms/android-26/android.jar" || {
+            echo "ERROR: API 26 platform is missing from $SDK_ROOT"
+            exit 1
+          }
+          test -x "$SDK_ROOT/build-tools/26.0.2/aapt" || {
+            echo "ERROR: build-tools 26.0.2 is missing from $SDK_ROOT"
+            exit 1
+          }
+          echo "Pruning platform packages unsupported by the project's legacy Android Gradle Plugin..."
+          if [ -d "$SDK_ROOT/platforms" ]; then
+            find "$SDK_ROOT/platforms" -mindepth 1 -maxdepth 1 -type d \
+              ! -name 'android-26' -print -exec rm -rf {} +
+          fi
+          if [ -d "$SDK_ROOT/build-tools" ]; then
+            find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d \
+              ! -name '26.0.2' -print -exec rm -rf {} +
+          fi
+          # These are not used to compile this app and may also carry package
+          # metadata newer than the SDK parser bundled with AGP 3.2.1.
+          rm -rf "$SDK_ROOT/system-images" "$SDK_ROOT/sources" "$SDK_ROOT/add-ons" "$SDK_ROOT/emulator"
+          echo "SDK root: $SDK_ROOT"
+          echo "Installed platforms:"
+          find "$SDK_ROOT/platforms" -mindepth 1 -maxdepth 1 -type d -printf '%f\\n' | sort
+          echo "Installed build-tools:"
+          find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d -printf '%f\\n' | sort
+          test -s "$SDK_ROOT/platforms/android-26/android.jar"
+          test -x "$SDK_ROOT/build-tools/26.0.2/aapt"
+
       # ----------------------------------------------------------------
       # Cache 1: NDK r17c — stable key, never rolls. Saves ~1 min/run.
       # Uses a separate save step (at the end of the job, with if: always())
@@ -660,11 +702,11 @@ jobs:
       # download + extract the Gradle distribution with wget, then call
       # the extracted `gradle` binary directly.
       #
-      # IMPORTANT: Gradle 4.1 + AGP 2.3.3 require JDK 8. We install JDK 8
+      # IMPORTANT: Gradle 4.10.2 + AGP 3.2.1 require JDK 8. We install JDK 8
       # here (after the C++ build which doesn't need Java) and switch
       # JAVA_HOME so the Gradle step uses JDK 8, not JDK 17.
       # ----------------------------------------------------------------
-      - name: Set up JDK 8 (for Gradle 4.1 + AGP 2.3.3)
+      - name: Set up JDK 8 (for Gradle 4.10.2 + AGP 3.2.1)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
