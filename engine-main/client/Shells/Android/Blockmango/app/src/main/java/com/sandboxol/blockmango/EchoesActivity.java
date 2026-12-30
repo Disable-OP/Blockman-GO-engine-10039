@@ -835,9 +835,31 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
 
     @Override
     public void onGameExit() {
+        final EchoesGLSurfaceView exitingView = mGLSurfaceView;
+        if (exitingView == null) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { returnToMainMenu(); }
+            });
+            return;
+        }
+
+        // Destroy native CGame on the GL thread first, then detach the view and
+        // rebuild the Java main-menu hierarchy without finishing the Activity.
+        exitingView.exitGame(new Runnable() {
+            @Override public void run() {
+                returnToMainMenu();
+            }
+        });
+    }
+
+    /** Called by local bootstrap when a URL/region archive is invalid or unavailable. */
+    public void onLocalMapStartupFailed(final String detail) {
         runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
+            @Override public void run() {
+                String message = detail == null || detail.trim().length() == 0
+                        ? "The selected game could not be started." : detail;
+                android.widget.Toast.makeText(EchoesActivity.this, message,
+                        android.widget.Toast.LENGTH_LONG).show();
                 returnToMainMenu();
             }
         });
@@ -869,6 +891,11 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
             mHandler = null;
             mFrameLayout = null;
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            try {
+                ServerService.stopInProcess();
+            } catch (Throwable error) {
+                Log.w(TAG, "Could not stop the local server while returning to the lobby: " + error.getMessage());
+            }
             showMainMenu(mCurrentUsername);
         } finally {
             mReturningToMainMenu = false;
