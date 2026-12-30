@@ -1,4 +1,6 @@
 #include "game.h"
+#include <algorithm>
+#include <cctype>
 
 #include "Core.h"
 #include "Common.h"
@@ -213,10 +215,15 @@ namespace GameClient
 		{
 			mapNameReal = mapUrlStr.substr(lastSlash + 1);
 		}
-		const size_t zipExtension = mapNameReal.rfind(".zip");
-		if (zipExtension != std::string::npos && zipExtension + 4 == mapNameReal.size())
+		if (mapNameReal.size() >= 4)
 		{
-			mapNameReal.erase(zipExtension);
+			std::string extension = mapNameReal.substr(mapNameReal.size() - 4);
+			std::transform(extension.begin(), extension.end(), extension.begin(),
+				[](unsigned char value) { return static_cast<char>(std::tolower(value)); });
+			if (extension == ".zip")
+			{
+				mapNameReal.erase(mapNameReal.size() - 4);
+			}
 		}
 
 		String WorldName = "";
