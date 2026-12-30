@@ -61,7 +61,9 @@ module.exports = async function handler(req, res) {
       const rooms = (Array.isArray(values) ? values : []).map(decodeRoom).filter(Boolean).map(function (room) {
         return { id: room.id, ownerUsername: room.ownerUsername, gameType: room.gameType,
           playerCount: room.players.length, maxPlayers: room.maxPlayers, state: room.state,
-          createdAt: room.createdAt, transport: room.transport };
+          createdAt: room.createdAt, transport: room.transport,
+          host: room.host || null, port: room.port || null,
+          transportReady: Boolean(room.host && room.port) };
       });
       return sendJson(res, 200, { code: 1, data: { rooms: rooms, transportConfigured: transportConfigured } });
     }
@@ -100,7 +102,14 @@ module.exports = async function handler(req, res) {
       const status = Number(result && result[0]);
       if (status === -2) return sendJson(res, 404, { code: 0, message: 'room_not_found_or_expired' });
       if (status === -1) return sendJson(res, 409, { code: 0, message: 'room_full' });
-      return sendJson(res, 200, { code: 1, data: { roomId: roomId, playerCount: Number(result[1]), alreadyJoined: status === 2 } });
+      const joinedRoom = decodeRoom(await redisCommand('GET', 'bmg:room:' + roomId));
+      if (!joinedRoom) return sendJson(res, 404, { code: 0, message: 'room_expired_after_join' });
+      return sendJson(res, 200, { code: 1, data: {
+        roomId: roomId, playerCount: Number(result[1]), alreadyJoined: status === 2,
+        gameType: joinedRoom.gameType,
+        transport: { protocol: joinedRoom.transport, host: joinedRoom.host || null,
+          port: joinedRoom.port || null, ready: Boolean(joinedRoom.host && joinedRoom.port) }
+      } });
     }
     if (action === 'leave') {
       const roomId = typeof body.roomId === 'string' ? body.roomId : '';
