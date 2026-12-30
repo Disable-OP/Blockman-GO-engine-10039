@@ -26,3 +26,6 @@ The Android preloader stages map files before server initialization and refuses 
 ## Remote multiplayer contract
 
 The online rooms endpoint stores authenticated room metadata and returns the direct native host/port only when configured. Android connects directly to that host; Vercel does not proxy RakNet/UDP. Production multiplayer still requires a deployed native server that speaks this engine's protocol, supports the selected game type and more than one player, and validates the online account/session identity. The local Android in-process server remains a single-player server.
+
+
+For this engine fork, the Anvil manager enumerates the map directory itself and reads `r.<x>.<z>.mca` files at its root. Do not assume the standard nested Minecraft Java `region/` folder without converting the archive.
