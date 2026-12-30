@@ -158,7 +158,12 @@ public final class NativeMapPreloader {
                     && !"https".equalsIgnoreCase(connection.getURL().getProtocol())) {
                 throw new IOException("The map host redirected HTTPS to an insecure HTTP URL; download refused.");
             }
-            long declaredLength = connection.getContentLengthLong();
+            long declaredLength = -1L;
+            String contentLengthHeader = connection.getHeaderField("Content-Length");
+            if (contentLengthHeader != null) {
+                try { declaredLength = Long.parseLong(contentLengthHeader.trim()); }
+                catch (NumberFormatException ignored) { declaredLength = -1L; }
+            }
             if (declaredLength > MAX_ARCHIVE_BYTES) {
                 throw new IOException("The map archive exceeds the 768 MiB safety limit.");
             }
