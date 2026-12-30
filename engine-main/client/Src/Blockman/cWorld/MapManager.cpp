@@ -1,5 +1,7 @@
 #include "MapManager.h"
 #include <fstream>
+#include <algorithm>
+#include <string>
 #include "cpr/cpr.h"
 #include "Resource/ZipArchive.h"
 #include "libzippp.h"
@@ -9,62 +11,215 @@
 #define RETURN_ON_FAIL(expr, msg, ...) if (!(expr)) { LordLogError(msg, ##__VA_ARGS__); return false; }
 #define REJECT_PROMISE_ON_FAIL(expr, promise, msg, ...) if (!(expr)) { (promise).reject(StringUtil::Format(msg, ##__VA_ARGS__)); return false; }
 
+namespace
+{
+    // Reject absolute paths, drive prefixes, NULs, and parent traversal before
+    // extracting any map archive from an untrusted URL.
+    bool normalizeSafeArchiveEntry(const std::string& rawName, std::string& normalized)
+    {
+        if (rawName.empty() || rawName.find('\0') != std::string::npos)
+        {
+            return false;
+        }
+
+        normalized = rawName;
+        std::replace(normalized.begin(), normalized.end(), '\\', '/');
+        if (normalized.empty() || normalized[0] == '/' ||
+            normalized.find(':') != std::string::npos)
+        {
+            return false;
+        }
+
+        size_t start = 0;
+        while (start < normalized.size())
+        {
+            const size_t end = normalized.find('/', start);
+            const size_t length = (end == std::string::npos ? normalized.size() : end) - start;
+            const std::string segment = normalized.substr(start, length);
+            if (segment == "." || segment == "..")
+            {
+                return false;
+            }
+            if (end == std::string::npos)
+            {
+                break;
+            }
+            start = end + 1;
+        }
+        return true;
+    }
+
+    bool extractMapArchiveSafely(const String& zipPath, const String& mapPath)
+    {
+        libzippp::ZipArchive archive(zipPath.c_str());
+        if (!archive.open())
+        {
+            LordLogError("Unable to open map ZIP: %s", zipPath.c_str());
+            return false;
+        }
+
+        if (!PathUtil::IsDirExist(mapPath) && !PathUtil::CreateDir(mapPath))
+        {
+            archive.close();
+            LordLogError("Unable to create map extraction directory: %s", mapPath.c_str());
+            return false;
+        }
+
+        bool success = true;
+        for (const auto& entry : archive.getEntries())
+        {
+            const std::string rawName = entry.getName();
+            std::string normalizedName;
+            if (!normalizeSafeArchiveEntry(rawName, normalizedName))
+            {
+                LordLogError("Rejecting unsafe map ZIP entry: %s", rawName.c_str());
+                success = false;
+                break;
+            }
+
+            String destination = PathUtil::ConcatPath(mapPath, normalizedName.c_str());
+            if (entry.isDirectory())
+            {
+                if (!PathUtil::IsDirExist(destination) && !PathUtil::CreateDir(destination))
+                {
+                    LordLogError("Unable to create map ZIP directory: %s", destination.c_str());
+                    success = false;
+                    break;
+                }
+                continue;
+            }
+
+            const size_t separator = normalizedName.find_last_of('/');
+            if (separator != std::string::npos)
+            {
+                const std::string parentName = normalizedName.substr(0, separator);
+                String parentPath = PathUtil::ConcatPath(mapPath, parentName.c_str());
+                if (!PathUtil::IsDirExist(parentPath) && !PathUtil::CreateDir(parentPath))
+                {
+                    LordLogError("Unable to create parent directory for map file: %s", parentPath.c_str());
+                    success = false;
+                    break;
+                }
+            }
+
+            std::ofstream output(destination.c_str(), std::ios::binary | std::ios::trunc);
+            if (!output)
+            {
+                LordLogError("Unable to write extracted map file: %s", destination.c_str());
+                success = false;
+                break;
+            }
+            entry.readContent(output);
+            output.flush();
+            if (!output)
+            {
+                LordLogError("Failed while writing extracted map file: %s", destination.c_str());
+                success = false;
+                break;
+            }
+        }
+
+        archive.close();
+        if (!success)
+        {
+            PathUtil::DelPath(mapPath);
+        }
+        return success;
+    }
+
+    bool readExactTextFile(const String& path, std::string& value)
+    {
+        std::ifstream input(path.c_str(), std::ios::binary);
+        if (!input.good())
+        {
+            return false;
+        }
+        value.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        while (!value.empty() && (value[value.size() - 1] == '\n' || value[value.size() - 1] == '\r'))
+        {
+            value.erase(value.size() - 1);
+        }
+        return true;
+    }
+
+    bool writeExactTextFile(const String& path, const std::string& value)
+    {
+        std::ofstream output(path.c_str(), std::ios::binary | std::ios::trunc);
+        if (!output)
+        {
+            return false;
+        }
+        output.write(value.data(), static_cast<std::streamsize>(value.size()));
+        output.flush();
+        return static_cast<bool>(output);
+    }
+}
+
 namespace GameClient
 {
 
 	const char* MapManager::DOWNLOAD_ADDRESS = "http://cloudatlasoft.u.qiniudn.com/";
 
-	bool MapManager::mapExistsAndValid(const String & mapName, const std::string& mapNameReal)
+	bool MapManager::mapExistsAndValid(const String & mapName, const std::string& mapNameReal, const String& mapUrl)
 	{
-		// root dir is whether exist.
 		String mapRootPath = getMapRootPath();
-		RETURN_ON_FAIL(PathUtil::IsDirExist(mapRootPath), "mapExistsAndValid root dir is missing : %s", mapRootPath.c_str());
-
-		// mapNameId dir is whether exist.
-		String mapIdPath = getMapPath(mapName);
-		RETURN_ON_FAIL(PathUtil::IsDirExist(mapIdPath), "mapExistsAndValid mapNameId dir is missing : %s", mapIdPath.c_str());
-
-		// temp.zip is whether exist.
-		String mapTempZipPath = PathUtil::ConcatPath(mapIdPath, (mapNameReal + "_temp.zip").c_str());
-		RETURN_ON_FAIL(!PathUtil::IsFileExist(mapTempZipPath), "mapExistsAndValid temp.zip is exist, should be broken-point continuingly-transferring : %s", mapTempZipPath.c_str());
-
-		// map.zip is whether exist.
-		String mapZipPath = PathUtil::ConcatPath(mapIdPath, (mapNameReal + ".zip").c_str());
-		RETURN_ON_FAIL(PathUtil::IsFileExist(mapZipPath), "mapExistsAndValid map is missing : %s", mapZipPath.c_str());
-
-		// create map dir
-		String mapPath = PathUtil::ConcatPath(mapIdPath, mapNameReal.c_str());
-		if (!PathUtil::IsDirExist(mapPath.c_str()) && !PathUtil::CreateDir(mapPath))
+		if (!PathUtil::IsDirExist(mapRootPath))
 		{
-			LordLogError("mapExistsAndValid failed to create map path %s", mapPath.c_str());
+			LordLogWarning("Map cache root is missing: %s", mapRootPath.c_str());
+			return false;
 		}
 
-		// Unzip map.zip, then check md5
-		libzippp::ZipArchive archive(mapZipPath.c_str());
-		if (!archive.open())
+		String mapIdPath = getMapPath(mapName);
+		if (!PathUtil::IsDirExist(mapIdPath))
+		{
+			return false;
+		}
+
+		String mapTempZipPath = PathUtil::ConcatPath(mapIdPath, (mapNameReal + "_temp.zip").c_str());
+		if (PathUtil::IsFileExist(mapTempZipPath))
+		{
+			// A partial download is handled by downloadMapImpl, never by cache validation.
+			return false;
+		}
+
+		String mapZipPath = PathUtil::ConcatPath(mapIdPath, (mapNameReal + ".zip").c_str());
+		if (!PathUtil::IsFileExist(mapZipPath))
+		{
+			return false;
+		}
+
+		String sourceUrlPath = PathUtil::ConcatPath(mapIdPath, (mapNameReal + ".source-url").c_str());
+		std::string cachedUrl;
+		if (!readExactTextFile(sourceUrlPath, cachedUrl) || cachedUrl != std::string(mapUrl.c_str()))
+		{
+			LordLogInfo("Map cache URL changed or has no provenance marker; redownloading %s", mapNameReal.c_str());
+			return false;
+		}
+
+		String mapPath = PathUtil::ConcatPath(mapIdPath, mapNameReal.c_str());
+		if (PathUtil::IsDirExist(mapPath) && checkMd5(mapPath))
+		{
+			return true;
+		}
+
+		// The extracted tree is missing/corrupt, but the verified source ZIP still exists.
+		if (PathUtil::IsDirExist(mapPath))
+		{
+			PathUtil::DelPath(mapPath);
+		}
+		if (!extractMapArchiveSafely(mapZipPath, mapPath))
 		{
 			PathUtil::DelPath(mapZipPath);
 			return false;
 		}
-		for (const auto& entry : archive.getEntries())
+		if (!checkMd5(mapPath))
 		{
-			auto filePath = PathUtil::ConcatPath(mapPath, entry.getName().c_str());
-			if (entry.isDirectory())
-			{
-				if (!PathUtil::IsDirExist(filePath.c_str())) 
-				{
-					PathUtil::CreateDir(filePath.c_str());
-				}
-			}
-			else
-			{
-				std::ofstream os(filePath.c_str(), std::ios::binary | std::ios::trunc);
-				entry.readContent(os);
-			}
+			LordLogError("Cached map failed checksum validation after extraction: %s", mapNameReal.c_str());
+			PathUtil::DelPath(mapPath);
+			PathUtil::DelPath(mapZipPath);
+			PathUtil::DelPath(sourceUrlPath);
+			return false;
 		}
-		archive.close();
-		// check md5
-		RETURN_ON_FAIL(checkMd5(mapPath), "checksums.md5 error : %s", mapNameReal.c_str());
 		return true;
 	}
 
