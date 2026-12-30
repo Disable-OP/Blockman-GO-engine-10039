@@ -280,14 +280,16 @@ public final class NativeMapPreloader {
         return normalized.toString();
     }
 
-    private static int countRegionFiles(File root) {
-        File[] children = root.listFiles();
+    private static int countRegionFiles(File mapDirectory) {
+        // ChunkProviderServerFile binds AnvilManager to this exact region folder;
+        // counting arbitrary nested *.mca files would misclassify unrelated assets.
+        File regionDirectory = new File(mapDirectory, "region");
+        if (!regionDirectory.isDirectory()) return 0;
+        File[] children = regionDirectory.listFiles();
         if (children == null) return 0;
         int count = 0;
         for (File child : children) {
-            if (child.isDirectory()) {
-                count += countRegionFiles(child);
-            } else if (child.getName().matches("r\\.-?[0-9]+\\.-?[0-9]+\\.mca")) {
+            if (child.isFile() && child.getName().matches("r\\.-?[0-9]+\\.-?[0-9]+\\.mca")) {
                 count++;
             }
         }
