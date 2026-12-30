@@ -296,7 +296,15 @@ namespace GameClient
 		{
 			std::string partialUrl;
 			std::ifstream partialSize(mapTempZipPath.c_str(), std::ios::binary | std::ios::ate);
-			const std::streamoff existingBytes = partialSize.good() ? partialSize.tellg() : 0;
+			std::streamoff existingBytes = -1;
+			if (partialSize.good())
+			{
+				const std::ifstream::pos_type endPosition = partialSize.tellg();
+				if (endPosition != std::ifstream::pos_type(-1))
+				{
+					existingBytes = static_cast<std::streamoff>(endPosition);
+				}
+			}
 			partialSize.close();
 
 			if (existingBytes > 0 && readExactTextFile(tempUrlPath, partialUrl)
@@ -340,7 +348,15 @@ namespace GameClient
 		if (resumePartial)
 		{
 			std::ifstream isTemp(mapTempZipPath.c_str(), std::ios::binary | std::ios::ate);
-			const std::streamoff rangeSize = isTemp.good() ? isTemp.tellg() : 0;
+			std::streamoff rangeSize = -1;
+			if (isTemp.good())
+			{
+				const std::ifstream::pos_type endPosition = isTemp.tellg();
+				if (endPosition != std::ifstream::pos_type(-1))
+				{
+					rangeSize = static_cast<std::streamoff>(endPosition);
+				}
+			}
 			isTemp.close();
 			if (rangeSize <= 0)
 			{
