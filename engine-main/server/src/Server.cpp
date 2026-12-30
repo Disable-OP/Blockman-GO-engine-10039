@@ -460,11 +460,14 @@ void Server::init(const RoomGameConfig& rgConfig)
                 ScriptManager::Instance()->loadScript(m_config.commonScriptDir.c_str(), false);
         }
 
-        if (scriptDir.length() > 0 && !m_config.isDebug)
+        // An explicitly configured scriptDir is an opt-in to gameplay scripts.
+        // Do not suppress the selected Android Jail Break module merely because
+        // the embedded server keeps debug logging enabled for local diagnostics.
+        if (scriptDir.length() > 0)
         {
                 ScriptManager::Instance()->loadScript(scriptDir.c_str(), true);
                 m_scriptLoaded = true;
-                LordLogInfo("script loadded on linux!!!!!!");
+                LordLogInfo("script loaded for explicit game route");
                 LordLogInfo("using script dir:%s", scriptDir.c_str());
         }
         else
