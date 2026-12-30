@@ -21,7 +21,10 @@ module.exports = function handler(req, res) {
       features: {
         localWorld: true,
         localInventoryPersistence: false,
-        accounts: false,
+        accounts: Boolean(process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN && process.env.BMG_AUTH_SECRET),
+        gcubesWallet: Boolean(process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN && process.env.BMG_AUTH_SECRET),
+        lobbyMetadata: Boolean(process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN && process.env.BMG_AUTH_SECRET),
+        nativeRakNetServerConfigured: Boolean(process.env.BMG_RAKNET_HOST && process.env.BMG_RAKNET_PORT),
         matchmaking: false,
         purchases: false
       }
