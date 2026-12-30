@@ -55,15 +55,36 @@ public class EchoesGLSurfaceView extends GLSurfaceView implements EnterMiniGameT
     // game-specific server rules/maps are implemented and verified.
     private static volatile String selectedLocalGameType = "g_local";
     private static volatile String selectedLocalMapId = "local";
+    private static volatile String selectedLocalMapUrl = "";
+    private static volatile String selectedLocalPlayerName = "Player";
 
     public static void setSelectedLocalGame(String gameType, String mapId) {
-        if (gameType == null || !gameType.matches("g[0-9]+")) {
+        setSelectedLocalGame(gameType, mapId, "", "Player");
+    }
+
+    public static void setSelectedLocalGame(String gameType, String mapId, String mapUrl, String playerName) {
+        if (gameType == null || !gameType.matches("g[0-9]{3,5}")) {
             selectedLocalGameType = "g_local";
             selectedLocalMapId = "local";
+            selectedLocalMapUrl = "";
+            selectedLocalPlayerName = normalizePlayerName(playerName);
             return;
         }
+
         selectedLocalGameType = gameType;
-        selectedLocalMapId = (mapId != null && mapId.matches("g[0-9]+")) ? mapId : gameType;
+        selectedLocalMapId = (mapId != null && mapId.matches("g[0-9]{3,5}")) ? mapId : gameType;
+        String candidate = mapUrl == null ? "" : mapUrl.trim();
+        selectedLocalMapUrl = candidate.length() > 0 && MapUrlStore.validate(candidate) == null ? candidate : "";
+        selectedLocalPlayerName = normalizePlayerName(playerName);
+        Log.i("EchoesGLSurfaceView", "Selected local route game=" + selectedLocalGameType
+                + " map=" + selectedLocalMapId + " mapUrlConfigured=" + (selectedLocalMapUrl.length() > 0));
+    }
+
+    private static String normalizePlayerName(String value) {
+        if (value == null) return "Player";
+        String trimmed = value.trim();
+        if (trimmed.length() == 0) return "Player";
+        return trimmed.length() > 24 ? trimmed.substring(0, 24) : trimmed;
     }
     private static final int LOCAL_SERVER_PORT = 19130;
     // Fail-fast placeholder for native InnerAPI calls in standalone mode.
@@ -433,16 +454,18 @@ public class EchoesGLSurfaceView extends GLSurfaceView implements EnterMiniGameT
 
                     Dispatch localDispatch = new Dispatch();
                     localDispatch.gAddr = "127.0.0.1:" + serverPort;
-                    localDispatch.name = "Player";
+                    localDispatch.name = selectedLocalPlayerName;
                     localDispatch.userId = 1L;
                     localDispatch.signature = "local-token";
                     localDispatch.timestamp = System.currentTimeMillis() / 1000L;
                     localDispatch.gameType = selectedLocalGameType;
                     localDispatch.mapName = selectedLocalMapId;
                     localDispatch.mapId = selectedLocalMapId;
-                    // The current local server generates a generic world and
-                    // does not yet load the proprietary per-minigame map files.
-                    localDispatch.mapUrl = "";
+                    // Pass the selected native Blockman map archive URL into CGame::InitGame.
+                    // This enables the existing client MapManager download/validation path.
+                    // It does not convert an arbitrary resource ZIP into server-side chunks;
+                    // the authoritative local server still needs a compatible world/map provider.
+                    localDispatch.mapUrl = selectedLocalMapUrl;
                     onEnterMiniGame(1, localDispatch);
                 }
             }, "LocalServerReadyThread").start();
@@ -598,9 +621,22 @@ public class EchoesGLSurfaceView extends GLSurfaceView implements EnterMiniGameT
         this.queueEvent(new Runnable() {
             @Override
             public void run() {
-                EchoesGLSurfaceView.this.mEchoesRenderer.handleOnDestroy();
+                EchoesRenderer renderer = EchoesGLSurfaceView.this.mEchoesRenderer;
+                if (renderer == null) return;
+                renderer.handleOnDestroy();
+                renderer.setInitOK(false);
             }
         });
+    }
+
+    /**
+     * Release Java-side rendering references after the native exit callback has
+     * completed. Native teardown is performed by exitGame() before this method.
+     */
+    public void releaseToMainMenu() {
+        cancelTimer();
+        if (mEchoesRenderer != null) mEchoesRenderer.setInitOK(false);
+        if (mEchoesGLSurfaceView == this) mEchoesGLSurfaceView = null;
     }
 
     public void useProp(final String propId) {
