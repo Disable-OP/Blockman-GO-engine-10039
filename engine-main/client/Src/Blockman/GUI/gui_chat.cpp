@@ -131,6 +131,27 @@ namespace BLOCKMAN {
 				}
 			}
 
+			// Mirror local gamemode flags immediately for client-side movement/input.
+			// The same command is also sent to the authoritative local server.
+			if (StringUtil::StartWith(msg, "/gamemode", false))
+			{
+				StringArray modeArgs = StringUtil::Split(msg, " ");
+				if (modeArgs.size() == 2 && modeArgs[0] == "/gamemode" &&
+					(modeArgs[1] == "creative" || modeArgs[1] == "survival"))
+				{
+					EntityPlayer* localPlayer = dynamic_cast<EntityPlayer*>(Blockman::Instance()->renderViewEntity);
+					if (localPlayer)
+					{
+						const bool creative = modeArgs[1] == "creative";
+						localPlayer->capabilities.isCreativeMode = creative;
+						localPlayer->capabilities.disableDamage = creative;
+						localPlayer->capabilities.allowEdit = true;
+						localPlayer->setAllowFlying(creative);
+						localPlayer->capabilities.isFlying = creative;
+					}
+				}
+			}
+
 			if (!ClientCmdMgr::consumeCmd(m_InputBox->GetText().c_str())) {
 				ClientNetwork::Instance()->getSender()->sendChatString(m_InputBox->GetText().c_str());
 			}
