@@ -69,11 +69,39 @@ public final class OnlineAccountClient {
             JSONObject response = requestJson("/api/v1/economy/balance", null, token);
             if (response == null || response.optInt("code", 0) != 1) return null;
             JSONObject data = response.optJSONObject("data");
-            if (data != null && data.optInt("amount", -1) >= 0) return data;
+            if (data != null && data.optLong("amount", -1L) >= 0L) return data;
         } catch (Exception ignored) {
             // Profile rendering must continue when the wallet endpoint is temporarily unavailable.
         }
         return null;
+    }
+
+    public static JSONObject fetchRooms(String token) {
+        if (!isConfigured() || token == null || token.length() == 0) return null;
+        try {
+            JSONObject response = requestJson("/api/v1/multiplayer/rooms", null, token);
+            return response != null && response.optInt("code", 0) == 1
+                    ? response.optJSONObject("data") : null;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    public static JSONObject changeRoom(String token, String action, String gameType,
+                                        String roomId, int maxPlayers) {
+        if (!isConfigured() || token == null || token.length() == 0) return null;
+        JSONObject request = new JSONObject();
+        try {
+            request.put("action", action == null ? "" : action);
+            if (gameType != null && gameType.length() > 0) request.put("gameType", gameType);
+            if (roomId != null && roomId.length() > 0) request.put("roomId", roomId);
+            request.put("maxPlayers", maxPlayers);
+            JSONObject response = requestJson("/api/v1/multiplayer/rooms", request, token);
+            return response != null && response.optInt("code", 0) == 1
+                    ? response.optJSONObject("data") : null;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private static JSONObject requestJson(String path, JSONObject body, String bearer) throws Exception {
