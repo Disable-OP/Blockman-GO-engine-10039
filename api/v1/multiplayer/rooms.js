@@ -90,7 +90,7 @@ module.exports = async function handler(req, res) {
       await redisCommand('ZADD', indexKey, Date.now(), id);
       return sendJson(res, 201, { code: 1, data: {
         room: { id: id, gameType: gameType, playerCount: 1, maxPlayers: maxPlayers, state: room.state },
-        transport: { protocol: 'raknet-udp', host: room.host, port: room.port, configured: transportConfigured },
+        transport: { protocol: 'raknet-udp', host: room.host, port: room.port, configured: transportConfigured, ready: transportConfigured },
         note: 'This endpoint manages lobby metadata only; it does not host native RakNet gameplay.'
       }});
     }
