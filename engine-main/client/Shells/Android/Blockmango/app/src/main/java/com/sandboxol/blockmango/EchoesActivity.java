@@ -616,7 +616,7 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
         avatarNote.setPadding(0, 0, 0, dp(16));
         root.addView(avatarNote);
 
-        Button refresh = new Button(this);
+        final Button refresh = new Button(this);
         refresh.setText("Refresh cloud profile / GCubes");
         styleActionButton(refresh);
         refresh.setEnabled(OnlineSessionStore.isOnline(this) && OnlineAccountClient.isConfigured());
@@ -835,7 +835,44 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
 
     @Override
     public void onGameExit() {
-        finish();
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                returnToMainMenu();
+            }
+        });
+    }
+
+    /**
+     * Leaves the native game view mounted no longer, but preserves the Android
+     * Activity and the current account session. The native exit callback has
+     * already requested game teardown by the time this method is invoked.
+     */
+    private void returnToMainMenu() {
+        if (mReturningToMainMenu || isFinishing()) {
+            return;
+        }
+
+        mReturningToMainMenu = true;
+        try {
+            EchoesGLSurfaceView oldView = mGLSurfaceView;
+            if (oldView != null) {
+                oldView.releaseToMainMenu();
+                android.view.ViewParent parent = oldView.getParent();
+                if (parent instanceof ViewGroup) {
+                    ((ViewGroup) parent).removeView(oldView);
+                }
+            }
+
+            mGLSurfaceView = null;
+            mRenderer = null;
+            mHandler = null;
+            mFrameLayout = null;
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            showMainMenu(mCurrentUsername);
+        } finally {
+            mReturningToMainMenu = false;
+        }
     }
 
     @Override
@@ -846,7 +883,7 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
     @Override
     public void finish() {
         if (mGLSurfaceView != null) {
-            mGLSurfaceView.onDestroy();
+            mGLSurfaceView.releaseToMainMenu();
         }
         super.finish();
     }
@@ -855,6 +892,9 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
     @Override
     protected void onDestroy() {
         Log.d(TAG, "onDestroy");
+        if (mGLSurfaceView != null) {
+            mGLSurfaceView.releaseToMainMenu();
+        }
         // Stop the in-process game server if it was started.
         try {
             com.sandboxol.blockmango.ServerService.stopInProcess();
@@ -865,7 +905,6 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
         //EchoesRenderer.nativeOnDestroy();
         super.onDestroy();
         System.gc();
-        android.os.Process.killProcess(android.os.Process.myPid());
     }
 
     @Override
@@ -1067,8 +1106,13 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
     }
 
     private String getSDCardPath() {
-        boolean sdCardExist = Environment.getExternalStorageState().equals(android.os.Environment.MEDIA_MOUNTED);
-        return (sdCardExist ? new File(Environment.getExternalStorageDirectory(), "SandBoxOL/BlockMan").getPath() : getDir("BlockMan", MODE_PRIVATE).getPath());
+        // Keep writable map/config data in app-private storage. This works on
+        // modern Android releases without requiring broad external-storage access.
+        File privateBase = getDir("BlockMan", MODE_PRIVATE);
+        if (!privateBase.exists() && !privateBase.mkdirs()) {
+            Log.w(TAG, "Could not create app-private BlockMan storage: " + privateBase.getPath());
+        }
+        return privateBase.getPath();
     }
 
     public String getMapPath() {
