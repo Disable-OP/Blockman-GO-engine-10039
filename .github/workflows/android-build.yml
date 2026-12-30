@@ -30,6 +30,7 @@ on:
     branches:
       - main
       - diagnostic/trace-viewer-ui
+      - feature/mapurls-profile-multiplayer
   workflow_dispatch:
     inputs:
       build_type:
@@ -60,9 +61,9 @@ on:
         default: false
         type: boolean
       import_minigames:
-        description: 'Download and stage the supplied BedWars, SkyBlock, and Jail Break packages'
+        description: 'Download and stage external BedWars, SkyBlock, and Jail Break packages'
         required: false
-        default: true
+        default: false
         type: boolean
 
 # Cancel any previous manual run when a new one is started.
@@ -104,6 +105,48 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-26 build-tools;26.0.2'
+
+      # AGP 3.2.1's bundled SDK parser predates extension-level platform metadata.
+      # GitHub runners may contain Android 34x/35x/36.x packages that make it
+      # crash with NumberFormatException while configuring the project. This
+      # app compiles against API 26 and build-tools 26.0.2 only, so keep the
+      # SDK contents deterministic and remove unrelated newer package XML.
+      - name: Restrict Android SDK to legacy-compatible API 26 packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
+            echo "ERROR: Android SDK root is not configured."
+            exit 1
+          fi
+          test -s "$SDK_ROOT/platforms/android-26/android.jar" || {
+            echo "ERROR: API 26 platform is missing from $SDK_ROOT"
+            exit 1
+          }
+          test -x "$SDK_ROOT/build-tools/26.0.2/aapt" || {
+            echo "ERROR: build-tools 26.0.2 is missing from $SDK_ROOT"
+            exit 1
+          }
+          echo "Pruning platform packages unsupported by the project's legacy Android Gradle Plugin..."
+          if [ -d "$SDK_ROOT/platforms" ]; then
+            find "$SDK_ROOT/platforms" -mindepth 1 -maxdepth 1 -type d \
+              ! -name 'android-26' -print -exec rm -rf {} +
+          fi
+          if [ -d "$SDK_ROOT/build-tools" ]; then
+            find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d \
+              ! -name '26.0.2' -print -exec rm -rf {} +
+          fi
+          # These are not used to compile this app and may also carry package
+          # metadata newer than the SDK parser bundled with AGP 3.2.1.
+          rm -rf "$SDK_ROOT/system-images" "$SDK_ROOT/sources" "$SDK_ROOT/add-ons" "$SDK_ROOT/emulator"
+          echo "SDK root: $SDK_ROOT"
+          echo "Installed platforms:"
+          find "$SDK_ROOT/platforms" -mindepth 1 -maxdepth 1 -type d -printf '%f\\n' | sort
+          echo "Installed build-tools:"
+          find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d -printf '%f\\n' | sort
+          test -s "$SDK_ROOT/platforms/android-26/android.jar"
+          test -x "$SDK_ROOT/build-tools/26.0.2/aapt"
 
       # ----------------------------------------------------------------
       # Cache 1: NDK r17c — stable key, never rolls. Saves ~1 min/run.
@@ -435,7 +478,7 @@ jobs:
           find "$DEST" -type f | wc -l
 
       - name: Discover, download, and stage all minigame archives
-        if: github.event_name != 'workflow_dispatch' || github.event.inputs.import_minigames == 'true'
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.import_minigames == 'true'
         working-directory: .
         run: |
           set -euo pipefail
@@ -591,6 +634,16 @@ jobs:
             Media/GUI/imageset/background.png; do
             test -s "$ROOT/$file" || { echo "ERROR: required UI resource missing: $file"; exit 1; }
           done
+          for file in \
+            Media/GUI/UI/JailBreakRoleChoice.json \
+            Script/g1001_g1030/JailBreak/src/ScriptMain.lua; do
+            test -s "$ROOT/$file" || { echo "ERROR: local JailBreak resource missing: $file"; exit 1; }
+          done
+          grep -q 'JailBreakLocalMode = true' \
+            "$ROOT/Script/g1001_g1030/JailBreak/src/ScriptMain.lua" || {
+              echo "ERROR: JailBreak local mode is not enabled in staged assets"
+              exit 1
+            }
           if find "$ROOT" -iname '*discord*' -print -quit | grep -q .; then
             echo "ERROR: Discord-named resource found in staged assets"
             find "$ROOT" -iname '*discord*' -print
@@ -619,10 +672,12 @@ jobs:
           games = root / "minigames"
           bundle = root / "minigames-pack.zip"
           if not games.is_dir():
-              raise SystemExit("ERROR: staged minigames directory missing")
+              print("No imported minigame payload is present; skipping optional ZIP bundle.")
+              raise SystemExit(0)
           files = [p for p in games.rglob("*") if p.is_file()]
           if not files:
-              raise SystemExit("ERROR: staged minigames directory is empty")
+              print("Imported minigame directory is empty; skipping optional ZIP bundle.")
+              raise SystemExit(0)
           print(f"Bundling {len(files)} minigame files into {bundle}")
           with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1, allowZip64=True) as zf:
               for path in files:
@@ -633,7 +688,11 @@ jobs:
           shutil.rmtree(games)
           print("Removed expanded minigames tree to reduce Gradle asset-merger memory use.")
           PY
-          unzip -t src/main/assets/minigames-pack.zip | tail -n 2
+          if [ -f src/main/assets/minigames-pack.zip ]; then
+            unzip -t src/main/assets/minigames-pack.zip | tail -n 2
+          else
+            echo "Optional minigame asset ZIP was not created; APK build will proceed with tracked resources."
+          fi
 
       # ----------------------------------------------------------------
       # Step 7: Build the APK via Gradle.
@@ -643,15 +702,31 @@ jobs:
       # download + extract the Gradle distribution with wget, then call
       # the extracted `gradle` binary directly.
       #
-      # IMPORTANT: Gradle 4.1 + AGP 2.3.3 require JDK 8. We install JDK 8
+      # IMPORTANT: Gradle 4.10.2 + AGP 3.2.1 require JDK 8. We install JDK 8
       # here (after the C++ build which doesn't need Java) and switch
       # JAVA_HOME so the Gradle step uses JDK 8, not JDK 17.
       # ----------------------------------------------------------------
-      - name: Set up JDK 8 (for Gradle 4.1 + AGP 2.3.3)
+      - name: Set up JDK 8 (for Gradle 4.10.2 + AGP 3.2.1)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '8'
+
+      - name: Create temporary sideload signing key
+        run: |
+          set -euo pipefail
+          KEYSTORE="$RUNNER_TEMP/android-sideload.jks"
+          STORE_PASSWORD="$(openssl rand -hex 24)"
+          keytool -genkeypair -noprompt \
+            -keystore "$KEYSTORE" \
+            -storepass "$STORE_PASSWORD" \
+            -keypass "$STORE_PASSWORD" \
+            -alias android-sideload \
+            -dname "CN=Android Sideload Testing" \
+            -keyalg RSA -keysize 2048 -validity 3650
+          echo "::add-mask::$STORE_PASSWORD"
+          echo "ANDROID_TEST_KEYSTORE=$KEYSTORE" >> "$GITHUB_ENV"
+          echo "ANDROID_TEST_STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
       - name: Cache Gradle 4.10.2 distribution
         id: gradle-dist-cache
         uses: actions/cache@v4
@@ -704,11 +779,15 @@ jobs:
             echo "ERROR: APK does not contain lib/$ABI/libBlockMan.so"
             exit 1
           }
+          unzip -Z1 "$APK" | grep -Fx "lib/$ABI/libGameServer.so" >/dev/null || {
+            echo "ERROR: APK does not contain lib/$ABI/libGameServer.so"
+            exit 1
+          }
           unzip -Z1 "$APK" | grep -Fx "lib/$ABI/libgnustl_shared.so" >/dev/null || {
             echo "ERROR: APK does not contain lib/$ABI/libgnustl_shared.so"
             exit 1
           }
-          echo "Verified native ABI: $ABI"
+          echo "Verified native libraries for ABI: $ABI"
 
       # ----------------------------------------------------------------
       # Step 8: Upload artifacts. Names are STABLE (no run_id suffix) so
@@ -721,7 +800,7 @@ jobs:
           name: blockman-go-apk
           path: |
             engine-main/client/Shells/Android/Blockmango/app/build/outputs/apk/**/*.apk
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 30
           overwrite: true
 

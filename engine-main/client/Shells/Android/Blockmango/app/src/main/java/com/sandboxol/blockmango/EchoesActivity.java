@@ -76,6 +76,12 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
     EchoesRenderer mRenderer;
     private boolean mRegisterMode = false;
     private String mCurrentUsername = "Player";
+    private boolean mReturningToMainMenu = false;
+    private TextView mGcubesHud;
+    private Handler mGcubesHudHandler;
+    private Runnable mGcubesHudRefreshRunnable;
+    private volatile boolean mGcubesHudActive = false;
+    private volatile String mActiveOnlineRoomId = "";
 
 
     public void toggleHideBar() {
@@ -282,7 +288,7 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
         status.setPadding(0, dp(8), 0, dp(2));
         panel.addView(status);
 
-        Button primary = new Button(this);
+        final Button primary = new Button(this);
         primary.setText(mRegisterMode ? "Create account" : "Log in");
         styleActionButton(primary);
         primary.setTextSize(18);
@@ -293,21 +299,50 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
         panel.addView(primary, primaryParams);
         primary.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View view) {
-                char[] secret = password.getText().toString().toCharArray();
+                final boolean registerMode = mRegisterMode;
+                final String submittedName = username.getText().toString().trim();
+                final String submittedPassword = password.getText().toString();
+                if (registerMode && !submittedPassword.equals(confirmPassword.getText().toString())) {
+                    status.setText("Passwords do not match.");
+                    return;
+                }
+
+                if (OnlineAccountClient.isConfigured()) {
+                    primary.setEnabled(false);
+                    status.setText("Connecting to the online account service...");
+                    new Thread(new Runnable() {
+                        @Override public void run() {
+                            final OnlineAccountClient.AuthResult online =
+                                    OnlineAccountClient.authenticate(registerMode, submittedName, submittedPassword);
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    if (isFinishing()) return;
+                                    primary.setEnabled(true);
+                                    if (online.success) {
+                                        OnlineSessionStore.save(EchoesActivity.this, online);
+                                        mCurrentUsername = online.username;
+                                        StartupTrace.mark(registerMode ? "online-account-register-success" : "online-account-login-success");
+                                        showMainMenu(online.username);
+                                    } else {
+                                        status.setText(online.message);
+                                    }
+                                }
+                            });
+                        }
+                    }, "OnlineAccountAuth").start();
+                    return;
+                }
+
+                OnlineSessionStore.clear(EchoesActivity.this);
+                char[] secret = submittedPassword.toCharArray();
                 LocalAccountStore.Result result;
-                if (mRegisterMode) {
-                    if (!password.getText().toString().equals(confirmPassword.getText().toString())) {
-                        status.setText("Passwords do not match.");
-                        return;
-                    }
-                    result = LocalAccountStore.register(EchoesActivity.this,
-                            username.getText().toString(), secret);
+                if (registerMode) {
+                    result = LocalAccountStore.register(EchoesActivity.this, submittedName, secret);
                 } else {
-                    result = LocalAccountStore.login(EchoesActivity.this,
-                            username.getText().toString(), secret);
+                    result = LocalAccountStore.login(EchoesActivity.this, submittedName, secret);
                 }
                 if (result.success) {
-                    StartupTrace.mark(mRegisterMode ? "local-account-register-success" : "local-account-login-success");
+                    StartupTrace.mark(registerMode ? "local-account-register-success" : "local-account-login-success");
                     showMainMenu(result.username);
                 } else {
                     status.setText(result.message);
@@ -328,7 +363,10 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
         forgot.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View view) {
                 android.widget.Toast.makeText(EchoesActivity.this,
-                        "Password recovery is not available for local profiles.", android.widget.Toast.LENGTH_LONG).show();
+                        OnlineAccountClient.isConfigured()
+                                ? "Password recovery has not been configured for the online service."
+                                : "Password recovery is not available for local profiles.",
+                        android.widget.Toast.LENGTH_LONG).show();
             }
         });
         TextView switchMode = new TextView(this);
@@ -346,7 +384,9 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
         panel.addView(links);
 
         TextView localNotice = new TextView(this);
-        localNotice.setText("Local profile only — online Blockman GO account services are not connected.");
+        localNotice.setText(OnlineAccountClient.isConfigured()
+                ? "Online API endpoint configured. Persistent accounts and GCubes also require the documented Vercel environment variables."
+                : "Device-local profile only. Deploy the API, then build with -PstandaloneApiBaseUrl=https://YOUR-PROJECT.vercel.app.");
         localNotice.setTextColor(Color.rgb(153, 119, 68));
         localNotice.setTextSize(11);
         localNotice.setGravity(Gravity.CENTER);
@@ -376,11 +416,21 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
         title.setGravity(Gravity.CENTER);
         header.addView(title);
         TextView welcome = new TextView(this);
-        welcome.setText("Welcome, " + username);
+        welcome.setText("Welcome, " + mCurrentUsername);
         welcome.setTextColor(Color.WHITE);
         welcome.setTextSize(13);
         welcome.setGravity(Gravity.CENTER);
         header.addView(welcome);
+        TextView walletSummary = new TextView(this);
+        int cachedGcubes = OnlineSessionStore.getGcubes(this);
+        walletSummary.setText(OnlineSessionStore.isOnline(this) && cachedGcubes >= 0
+                ? "GCubes  ·  " + cachedGcubes
+                : "GCubes  ·  online wallet not connected");
+        walletSummary.setTextColor(Color.WHITE);
+        walletSummary.setTextSize(13);
+        walletSummary.setGravity(Gravity.CENTER);
+        walletSummary.setPadding(0, dp(5), 0, 0);
+        header.addView(walletSummary);
         root.addView(header);
 
         LinearLayout quick = new LinearLayout(this);
@@ -390,12 +440,23 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
         quick.setBackground(roundedBackground(Color.rgb(38, 169, 119), Color.TRANSPARENT));
         String[] quickLabels = {"Games", "Events", "VIP", "More"};
         for (String label : quickLabels) {
+            final String actionLabel = label;
             TextView item = new TextView(this);
             item.setText(label);
             item.setTextColor(Color.WHITE);
             item.setTextSize(15);
             item.setGravity(Gravity.CENTER);
             item.setPadding(dp(6), dp(12), dp(6), dp(12));
+            item.setFocusable(true);
+            item.setClickable(true);
+            item.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    if ("Games".equals(actionLabel)) showMainMenu(mCurrentUsername);
+                    else if ("Events".equals(actionLabel)) showFeatureScreen("Events", "No live events provider is configured in this standalone build yet.");
+                    else if ("VIP".equals(actionLabel)) showFeatureScreen("VIP", "VIP purchases are disabled until server-validated store products are connected to the GCubes wallet.");
+                    else showProfileScreen();
+                }
+            });
             quick.addView(item, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         }
         LinearLayout.LayoutParams quickParams = new LinearLayout.LayoutParams(
@@ -442,16 +503,450 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
         nav.setOrientation(LinearLayout.HORIZONTAL);
         nav.setGravity(Gravity.CENTER);
         nav.setBackgroundColor(Color.rgb(110, 75, 52));
-        String[] navLabels = {"⌂", "▣", "⌕", "▤", "◈"};
-        for (String label : navLabels) {
+        final String[] navLabels = {"⌂", "▣", "⌕", "▤", "◈"};
+        final String[] navNames = {"Home", "Games", "Discover", "Inventory", "Profile"};
+        for (int i = 0; i < navLabels.length; i++) {
+            final int destination = i;
             TextView item = new TextView(this);
-            item.setText(label);
-            item.setTextSize(25);
+            item.setText(navLabels[i] + "\n" + navNames[i]);
+            item.setTextSize(13);
             item.setTextColor(Color.rgb(174, 218, 66));
             item.setGravity(Gravity.CENTER);
-            nav.addView(item, new LinearLayout.LayoutParams(0, dp(52), 1f));
+            item.setContentDescription(navNames[i]);
+            item.setFocusable(true);
+            item.setClickable(true);
+            item.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    if (destination == 0 || destination == 1) showMainMenu(mCurrentUsername);
+                    else if (destination == 2) showMultiplayerScreen();
+                    else if (destination == 3) showFeatureScreen("Inventory", "The world inventory is native-game state. Cloud inventory persistence has not yet been connected to this screen.");
+                    else showProfileScreen();
+                }
+            });
+            nav.addView(item, new LinearLayout.LayoutParams(0, dp(58), 1f));
         }
         root.addView(nav);
+        setContentView(root);
+    }
+
+
+    private void showMapUrlDialog(final String gameType, String label) {
+        final EditText urlInput = new EditText(this);
+        urlInput.setSingleLine(true);
+        urlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        urlInput.setHint("https://host.example/map.zip");
+        urlInput.setText(MapUrlStore.get(this, gameType));
+        urlInput.setSelection(urlInput.getText().length());
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Native map URL · " + gameType)
+                .setMessage("Use a Blockman-native map ZIP with the engine's expected layout and checksums.md5. A minigame script/resource ZIP is not automatically a world map. Clear the field to remove this URL.")
+                .setView(urlInput)
+                .setNegativeButton("Cancel", null)
+                .setNeutralButton("Clear", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface dialog, int which) {
+                        MapUrlStore.save(EchoesActivity.this, gameType, "");
+                        android.widget.Toast.makeText(EchoesActivity.this, "Map URL cleared.", android.widget.Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setPositiveButton("Save URL", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface dialog, int which) {
+                        String error = MapUrlStore.save(EchoesActivity.this, gameType, urlInput.getText().toString());
+                        if (error != null) {
+                            android.widget.Toast.makeText(EchoesActivity.this, error, android.widget.Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        android.widget.Toast.makeText(EchoesActivity.this,
+                                "Map URL saved. It will be passed to the native client when this mode starts.",
+                                android.widget.Toast.LENGTH_LONG).show();
+                    }
+                }).show();
+    }
+
+
+    private boolean hasOnlineLobbySession() {
+        return OnlineAccountClient.isConfigured()
+                && OnlineSessionStore.isOnline(this)
+                && OnlineSessionStore.getToken(this).length() > 0;
+    }
+
+    private long numericOnlineUserId() {
+        String userId = OnlineSessionStore.getUserId(this);
+        if (userId != null && userId.length() >= 16) {
+            try {
+                long value = new java.math.BigInteger(userId.substring(userId.length() - 16), 16).longValue()
+                        & Long.MAX_VALUE;
+                if (value > 0L) return value;
+            } catch (RuntimeException ignored) {
+                // Use a nonzero stable fallback when an older session uses a different ID format.
+            }
+        }
+        long fallback = Math.abs((long) OnlineSessionStore.getUsername(this).hashCode()) + 1L;
+        return fallback > 0L ? fallback : 1L;
+    }
+
+    private void showMultiplayerScreen() {
+        final LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(16), dp(16), dp(16));
+        root.setBackgroundColor(Color.rgb(244, 202, 151));
+
+        TextView heading = makeHeading("Multiplayer", 25);
+        heading.setTextColor(Color.rgb(105, 56, 22));
+        root.addView(heading);
+
+        TextView details = new TextView(this);
+        details.setText("Accounts and room listings use the configured Vercel API. Real shared gameplay connects directly to a native RakNet server on a VPS; Vercel does not relay game packets. A room without a configured server is only a saved lobby record.");
+        details.setTextColor(Color.rgb(112, 77, 42));
+        details.setTextSize(13);
+        details.setPadding(0, dp(8), 0, dp(12));
+        root.addView(details);
+
+        final TextView status = new TextView(this);
+        status.setTextColor(Color.rgb(105, 56, 22));
+        status.setTextSize(14);
+        status.setText(hasOnlineLobbySession()
+                ? "Ready to load authenticated rooms."
+                : "Sign in with an online account and configure the HTTPS API URL to use online rooms.");
+        root.addView(status);
+
+        LinearLayout createModes = new LinearLayout(this);
+        createModes.setOrientation(LinearLayout.VERTICAL);
+        createModes.setPadding(0, dp(10), 0, dp(10));
+        root.addView(createModes);
+
+        final LinearLayout roomList = new LinearLayout(this);
+        roomList.setOrientation(LinearLayout.VERTICAL);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(roomList);
+        LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        root.addView(scroll, scrollParams);
+
+        String[] modeNames = {"BedWars lobby", "SkyBlock", "Jail Break", "Local world"};
+        String[] modeIds = {"g1046", "g1048", "g1014", "g_local"};
+        for (int i = 0; i < modeIds.length; i++) {
+            final String gameType = modeIds[i];
+            Button create = new Button(this);
+            create.setText("Create room · " + modeNames[i]);
+            styleActionButton(create);
+            create.setEnabled(hasOnlineLobbySession());
+            LinearLayout.LayoutParams createParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            createParams.bottomMargin = dp(4);
+            createModes.addView(create, createParams);
+            create.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    createOnlineRoom(gameType, status, roomList);
+                }
+            });
+        }
+
+        Button refresh = new Button(this);
+        refresh.setText("Refresh room list");
+        styleActionButton(refresh);
+        refresh.setEnabled(hasOnlineLobbySession());
+        root.addView(refresh, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        refresh.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) { refreshOnlineRooms(status, roomList); }
+        });
+
+        Button back = new Button(this);
+        back.setText("Back to main menu");
+        styleActionButton(back);
+        root.addView(back, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) { showMainMenu(mCurrentUsername); }
+        });
+
+        setContentView(root);
+        if (hasOnlineLobbySession()) refreshOnlineRooms(status, roomList);
+    }
+
+    private void refreshOnlineRooms(final TextView status, final LinearLayout roomList) {
+        if (!hasOnlineLobbySession()) {
+            status.setText("Online API or online login is missing. Device-local SQLite accounts do not create online sessions.");
+            return;
+        }
+        status.setText("Loading rooms from the online lobby service...");
+        roomList.removeAllViews();
+        final String token = OnlineSessionStore.getToken(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final org.json.JSONObject response = OnlineAccountClient.fetchRooms(token);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing()) return;
+                        roomList.removeAllViews();
+                        if (response == null) {
+                            status.setText("Could not load rooms. Check the Vercel deployment, Redis configuration, and session token.");
+                            return;
+                        }
+                        boolean transportConfigured = response.optBoolean("transportConfigured", false);
+                        status.setText(transportConfigured
+                                ? "Native endpoint configured. Rooms still require a compatible running RakNet server."
+                                : "Lobby service is online, but no native VPS endpoint is configured yet.");
+                        org.json.JSONArray rooms = response.optJSONArray("rooms");
+                        if (rooms == null || rooms.length() == 0) {
+                            TextView empty = new TextView(EchoesActivity.this);
+                            empty.setText("No rooms yet. Create one above.");
+                            empty.setTextColor(Color.rgb(112, 77, 42));
+                            empty.setPadding(0, dp(10), 0, dp(10));
+                            roomList.addView(empty);
+                            return;
+                        }
+                        for (int i = 0; i < rooms.length(); i++) {
+                            final org.json.JSONObject room = rooms.optJSONObject(i);
+                            if (room == null) continue;
+                            final String roomId = room.optString("id", "");
+                            final String gameType = room.optString("gameType", "g_local");
+                            LinearLayout row = new LinearLayout(EchoesActivity.this);
+                            row.setOrientation(LinearLayout.VERTICAL);
+                            row.setPadding(dp(10), dp(8), dp(10), dp(8));
+                            row.setBackground(roundedBackground(Color.rgb(255, 232, 190), Color.rgb(166, 105, 57)));
+                            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                            rowParams.bottomMargin = dp(8);
+                            roomList.addView(row, rowParams);
+
+                            TextView summary = new TextView(EchoesActivity.this);
+                            summary.setText(room.optString("gameType", "unknown") + " · "
+                                    + room.optString("ownerUsername", "Player") + " · "
+                                    + room.optInt("playerCount", 0) + "/" + room.optInt("maxPlayers", 0)
+                                    + "\n" + room.optString("state", "unknown")
+                                    + (room.optBoolean("transportReady", false) ? " · native server attached" : " · no native server"));
+                            summary.setTextColor(Color.rgb(105, 56, 22));
+                            summary.setTextSize(13);
+                            row.addView(summary);
+
+                            Button join = new Button(EchoesActivity.this);
+                            join.setText("Join room");
+                            styleActionButton(join);
+                            join.setEnabled(roomId.matches("[a-fA-F0-9]{16}"));
+                            row.addView(join);
+                            join.setOnClickListener(new View.OnClickListener() {
+                                @Override public void onClick(View view) {
+                                    joinOnlineRoom(roomId, gameType, status, roomList);
+                                }
+                            });
+                        }
+                    }
+                });
+            }
+        }, "OnlineRoomList").start();
+    }
+
+    private void createOnlineRoom(final String gameType, final TextView status,
+                                  final LinearLayout roomList) {
+        if (!hasOnlineLobbySession()) {
+            status.setText("Use an online account session before creating an online room.");
+            return;
+        }
+        status.setText("Creating room for " + gameType + "...");
+        final String token = OnlineSessionStore.getToken(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final org.json.JSONObject response = OnlineAccountClient.changeRoom(
+                        token, "create", gameType, null, 8);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing()) return;
+                        org.json.JSONObject room = response == null ? null : response.optJSONObject("room");
+                        org.json.JSONObject transport = response == null ? null : response.optJSONObject("transport");
+                        if (room == null || transport == null) {
+                            status.setText("Room creation failed. Check Redis, API secrets, and the room endpoint logs.");
+                            return;
+                        }
+                        if (!transport.optBoolean("ready", false)) {
+                            status.setText("Room record created, but no live native VPS endpoint is configured. Set BMG_RAKNET_HOST and BMG_RAKNET_PORT in Vercel.");
+                            refreshOnlineRooms(status, roomList);
+                            return;
+                        }
+                        String host = transport.optString("host", "");
+                        int port = transport.optInt("port", 0);
+                        if (!startRemoteRoom(gameType, host, port, room.optString("id", ""))) {
+                            status.setText("Room created, but the native endpoint details were invalid.");
+                        }
+                    }
+                });
+            }
+        }, "OnlineRoomCreate").start();
+    }
+
+    private void joinOnlineRoom(final String roomId, final String gameType,
+                                final TextView status, final LinearLayout roomList) {
+        if (!hasOnlineLobbySession()) {
+            status.setText("Use an online account session before joining an online room.");
+            return;
+        }
+        status.setText("Joining " + roomId + "...");
+        final String token = OnlineSessionStore.getToken(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final org.json.JSONObject response = OnlineAccountClient.changeRoom(
+                        token, "join", null, roomId, 8);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing()) return;
+                        org.json.JSONObject transport = response == null ? null : response.optJSONObject("transport");
+                        String joinedGameType = response == null ? gameType : response.optString("gameType", gameType);
+                        if (response == null || transport == null) {
+                            status.setText("Join failed. The room may be full/expired or the service is unavailable.");
+                            return;
+                        }
+                        if (!transport.optBoolean("ready", false)) {
+                            status.setText("You joined the lobby record, but no native VPS endpoint is attached. No gameplay connection was started.");
+                            refreshOnlineRooms(status, roomList);
+                            return;
+                        }
+                        String host = transport.optString("host", "");
+                        int port = transport.optInt("port", 0);
+                        if (!startRemoteRoom(joinedGameType, host, port, roomId)) {
+                            status.setText("Joined the room but the native server endpoint could not be selected.");
+                        }
+                    }
+                });
+            }
+        }, "OnlineRoomJoin").start();
+    }
+
+    private boolean startRemoteRoom(String gameType, String host, int port, String roomId) {
+        String mapUrl = MapUrlStore.get(this, gameType);
+        boolean selected = EchoesGLSurfaceView.setSelectedRemoteGame(
+                gameType, gameType, mapUrl, mCurrentUsername, host, port,
+                OnlineSessionStore.getToken(this), numericOnlineUserId());
+        if (!selected) {
+            android.widget.Toast.makeText(this, "Invalid native server address or online session.", android.widget.Toast.LENGTH_LONG).show();
+            return false;
+        }
+        mActiveOnlineRoomId = roomId == null ? "" : roomId;
+        android.widget.Toast.makeText(this, "Connecting directly to native server " + host + ":" + port
+                + ". A compatible server and map resources must already be deployed.", android.widget.Toast.LENGTH_LONG).show();
+        startGameInitialization();
+        return true;
+    }
+
+
+    private void leaveActiveOnlineRoom() {
+        final String roomId = mActiveOnlineRoomId;
+        mActiveOnlineRoomId = "";
+        if (roomId == null || !roomId.matches("[a-fA-F0-9]{16}")
+                || !OnlineAccountClient.isConfigured()
+                || !OnlineSessionStore.isOnline(this)) {
+            return;
+        }
+        final String token = OnlineSessionStore.getToken(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                OnlineAccountClient.changeRoom(token, "leave", null, roomId, 8);
+            }
+        }, "OnlineRoomLeave").start();
+    }
+
+    private void showFeatureScreen(String title, String detail) {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(20), dp(18), dp(20));
+        root.setBackgroundColor(Color.rgb(255, 232, 190));
+        TextView heading = makeHeading(title, 24);
+        heading.setTextColor(Color.rgb(105, 56, 22));
+        root.addView(heading);
+        TextView description = new TextView(this);
+        description.setText(detail);
+        description.setTextColor(Color.rgb(112, 77, 42));
+        description.setTextSize(15);
+        description.setPadding(0, dp(14), 0, dp(18));
+        root.addView(description);
+        Button back = new Button(this);
+        back.setText("Back to main menu");
+        styleActionButton(back);
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) { showMainMenu(mCurrentUsername); }
+        });
+        root.addView(back, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        setContentView(root);
+    }
+
+    private void showProfileScreen() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(18), dp(18), dp(18));
+        root.setBackgroundColor(Color.rgb(255, 232, 190));
+        TextView heading = makeHeading("Player Profile", 24);
+        heading.setTextColor(Color.rgb(105, 56, 22));
+        root.addView(heading);
+
+        TextView identity = new TextView(this);
+        identity.setText("Username: " + mCurrentUsername + "\nAccount: "
+                + (OnlineSessionStore.isOnline(this) ? "Online service session" : "Device-local profile"));
+        identity.setTextColor(Color.rgb(112, 77, 42));
+        identity.setTextSize(15);
+        identity.setPadding(0, dp(10), 0, dp(12));
+        root.addView(identity);
+
+        int balance = OnlineSessionStore.isOnline(this) ? OnlineSessionStore.getGcubes(this) : -1;
+        TextView wallet = makeHeading(balance >= 0 ? "GCubes · " + balance : "GCubes · online wallet unavailable", 19);
+        wallet.setTextColor(Color.rgb(43, 125, 83));
+        root.addView(wallet);
+
+        TextView avatar = makeHeading("🧍", 52);
+        avatar.setTextColor(Color.rgb(105, 56, 22));
+        avatar.setGravity(Gravity.CENTER);
+        avatar.setPadding(0, dp(18), 0, dp(12));
+        root.addView(avatar);
+        TextView avatarNote = new TextView(this);
+        avatarNote.setText("Character preview slot. The native 3D avatar renderer is not connected to the lobby profile yet; clothing is intentionally not exposed.");
+        avatarNote.setTextColor(Color.rgb(112, 77, 42));
+        avatarNote.setGravity(Gravity.CENTER);
+        avatarNote.setTextSize(13);
+        avatarNote.setPadding(0, 0, 0, dp(16));
+        root.addView(avatarNote);
+
+        final Button refresh = new Button(this);
+        refresh.setText("Refresh cloud profile / GCubes");
+        styleActionButton(refresh);
+        refresh.setEnabled(OnlineSessionStore.isOnline(this) && OnlineAccountClient.isConfigured());
+        refresh.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                refresh.setEnabled(false);
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        String token = OnlineSessionStore.getToken(EchoesActivity.this);
+                        org.json.JSONObject profile = OnlineAccountClient.fetchProfile(token);
+                        org.json.JSONObject balanceData = OnlineAccountClient.fetchBalance(token);
+                        if (profile != null) OnlineSessionStore.refreshFromProfile(EchoesActivity.this, profile);
+                        if (balanceData != null) OnlineSessionStore.updateGcubes(EchoesActivity.this, balanceData.optInt("amount", -1));
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                if (!isFinishing()) showProfileScreen();
+                            }
+                        });
+                    }
+                }, "OnlineProfileRefresh").start();
+            }
+        });
+        root.addView(refresh, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button back = new Button(this);
+        back.setText("Back to main menu");
+        styleActionButton(back);
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) { showMainMenu(mCurrentUsername); }
+        });
+        root.addView(back, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button logout = new Button(this);
+        logout.setText("Log out");
+        styleActionButton(logout);
+        logout.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                OnlineSessionStore.clear(EchoesActivity.this);
+                mCurrentUsername = "Player";
+                showAuthScreen();
+            }
+        });
+        root.addView(logout, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(root);
     }
 
@@ -495,6 +990,19 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
         });
         card.addView(open, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        if (defaultGameType != null && defaultGameType.matches("g[0-9]{3,5}")) {
+            Button mapUrlButton = new Button(this);
+            mapUrlButton.setText(MapUrlStore.get(this, defaultGameType).length() > 0 ? "Edit Map URL" : "Set Map URL");
+            styleActionButton(mapUrlButton);
+            mapUrlButton.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    showMapUrlDialog(defaultGameType, title);
+                }
+            });
+            card.addView(mapUrlButton, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
     }
 
     private void showModePicker(final String family, final String[] labels, final String[] gameTypes) {
@@ -529,16 +1037,30 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
         for (int i = 0; i < labels.length; i++) {
             final String label = labels[i];
             final String gameType = gameTypes[i];
+            LinearLayout modeRow = new LinearLayout(this);
+            modeRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rowParams.topMargin = dp(6);
+            root.addView(modeRow, rowParams);
+
             Button mode = new Button(this);
             mode.setText(label + "  ·  " + gameType);
             styleActionButton(mode);
-            LinearLayout.LayoutParams modeParams = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            modeParams.topMargin = dp(6);
-            root.addView(mode, modeParams);
+            modeRow.addView(mode, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2.3f));
             mode.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View view) {
                     launchLocalGame(gameType, family + " / " + label);
+                }
+            });
+
+            Button mapUrl = new Button(this);
+            mapUrl.setText("Map URL");
+            styleActionButton(mapUrl);
+            modeRow.addView(mapUrl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            mapUrl.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    showMapUrlDialog(gameType, family + " / " + label);
                 }
             });
         }
@@ -550,10 +1072,14 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
             android.widget.Toast.makeText(this, "This minigame package has not been supplied.", android.widget.Toast.LENGTH_LONG).show();
             return;
         }
-        EchoesGLSurfaceView.setSelectedLocalGame(gameType, gameType);
+        String nativeMapUrl = MapUrlStore.get(this, gameType);
+        EchoesGLSurfaceView.setSelectedLocalGame(gameType, gameType, nativeMapUrl, mCurrentUsername);
         StartupTrace.mark("selected-local-game-" + gameType);
+        String routeMessage = nativeMapUrl.length() > 0
+                ? "Passing the configured native map ZIP URL to the client loader. Server chunk compatibility still depends on the archive format."
+                : "No map URL is configured; the local server will use its generated world.";
         android.widget.Toast.makeText(this,
-                "Selected " + label + " (" + gameType + "). Starting local client; online matchmaking is unavailable.",
+                "Selected " + label + " (" + gameType + "). " + routeMessage,
                 android.widget.Toast.LENGTH_LONG).show();
         startGameInitialization();
     }
@@ -596,7 +1122,73 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
 
     @Override
     public void onGameExit() {
-        finish();
+        final EchoesGLSurfaceView exitingView = mGLSurfaceView;
+        if (exitingView == null) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { returnToMainMenu(); }
+            });
+            return;
+        }
+
+        // Destroy native CGame on the GL thread first, then detach the view and
+        // rebuild the Java main-menu hierarchy without finishing the Activity.
+        exitingView.exitGame(new Runnable() {
+            @Override public void run() {
+                returnToMainMenu();
+            }
+        });
+    }
+
+    /** Called by local bootstrap when a URL/region archive is invalid or unavailable. */
+    public void onLocalMapStartupFailed(final String detail) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                String message = detail == null || detail.trim().length() == 0
+                        ? "The selected game could not be started." : detail;
+                android.widget.Toast.makeText(EchoesActivity.this, message,
+                        android.widget.Toast.LENGTH_LONG).show();
+                returnToMainMenu();
+            }
+        });
+    }
+
+    /**
+     * Leaves the native game view mounted no longer, but preserves the Android
+     * Activity and the current account session. The native exit callback has
+     * already requested game teardown by the time this method is invoked.
+     */
+    private void returnToMainMenu() {
+        if (mReturningToMainMenu || isFinishing()) {
+            return;
+        }
+
+        mReturningToMainMenu = true;
+        try {
+            stopGcubesHud();
+            leaveActiveOnlineRoom();
+            EchoesGLSurfaceView oldView = mGLSurfaceView;
+            if (oldView != null) {
+                oldView.releaseToMainMenu();
+                android.view.ViewParent parent = oldView.getParent();
+                if (parent instanceof ViewGroup) {
+                    ((ViewGroup) parent).removeView(oldView);
+                }
+            }
+
+            mGLSurfaceView = null;
+            mRenderer = null;
+            mHandler = null;
+            mFrameLayout = null;
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            try {
+                ServerService.stopInProcess();
+            } catch (Throwable error) {
+                Log.w(TAG, "Could not stop the local server while returning to the lobby: " + error.getMessage());
+            }
+            showMainMenu(mCurrentUsername);
+        } finally {
+            mReturningToMainMenu = false;
+        }
     }
 
     @Override
@@ -607,7 +1199,7 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
     @Override
     public void finish() {
         if (mGLSurfaceView != null) {
-            mGLSurfaceView.onDestroy();
+            mGLSurfaceView.releaseToMainMenu();
         }
         super.finish();
     }
@@ -616,6 +1208,10 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
     @Override
     protected void onDestroy() {
         Log.d(TAG, "onDestroy");
+        stopGcubesHud();
+        if (mGLSurfaceView != null) {
+            mGLSurfaceView.releaseToMainMenu();
+        }
         // Stop the in-process game server if it was started.
         try {
             com.sandboxol.blockmango.ServerService.stopInProcess();
@@ -626,7 +1222,6 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
         //EchoesRenderer.nativeOnDestroy();
         super.onDestroy();
         System.gc();
-        android.os.Process.killProcess(android.os.Process.myPid());
     }
 
     @Override
@@ -681,8 +1276,27 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
         mFrameLayout.addView(mTextView);
 
         mVersionTextView.setText("");
-        ;
         mFrameLayout.addView(mVersionTextView);
+
+        // Native in-game wallet HUD. It remains hidden under the loading splash
+        // until RemoveLoadingView() is called after engine startup.
+        mGcubesHud = new TextView(this);
+        mGcubesHud.setTextColor(Color.WHITE);
+        mGcubesHud.setTextSize(14);
+        mGcubesHud.setTypeface(Typeface.DEFAULT_BOLD);
+        mGcubesHud.setPadding(dp(12), dp(7), dp(12), dp(7));
+        mGcubesHud.setBackground(roundedBackground(Color.argb(210, 26, 51, 42), Color.rgb(174, 218, 66)));
+        mGcubesHud.setText("GCubes · syncing");
+        mGcubesHud.setVisibility(View.GONE);
+        FrameLayout.LayoutParams walletParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.RIGHT);
+        walletParams.setMargins(dp(10), dp(10), dp(10), dp(10));
+        mFrameLayout.addView(mGcubesHud, walletParams);
+        mGcubesHudHandler = new Handler();
+        mGcubesHudRefreshRunnable = new Runnable() {
+            @Override public void run() { refreshGcubesHud(); }
+        };
 
         // Set framelayout as the content view
         setContentView(mFrameLayout);
@@ -708,13 +1322,77 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
     }
 
     public void RemoveLoadingView() {
-        mFrameLayout.removeView(mTextView);
-        mFrameLayout.removeView(mImageView);
-        mFrameLayout.removeView(mVersionTextView);
+        if (mFrameLayout == null) return;
+        if (mTextView != null) mFrameLayout.removeView(mTextView);
+        if (mImageView != null) mFrameLayout.removeView(mImageView);
+        if (mVersionTextView != null) mFrameLayout.removeView(mVersionTextView);
+        if (mGcubesHud != null) {
+            mGcubesHud.setVisibility(View.VISIBLE);
+            startGcubesHud();
+        }
     }
 
     public void addLoadingView() {
+        if (mFrameLayout == null || mImageView == null) return;
+        stopGcubesHud();
+        if (mGcubesHud != null) mGcubesHud.setVisibility(View.GONE);
         mFrameLayout.addView(mImageView);
+    }
+
+    private void startGcubesHud() {
+        mGcubesHudActive = true;
+        if (mGcubesHudHandler != null && mGcubesHudRefreshRunnable != null) {
+            mGcubesHudHandler.removeCallbacks(mGcubesHudRefreshRunnable);
+            mGcubesHudHandler.post(mGcubesHudRefreshRunnable);
+        }
+    }
+
+    private void stopGcubesHud() {
+        mGcubesHudActive = false;
+        if (mGcubesHudHandler != null && mGcubesHudRefreshRunnable != null) {
+            mGcubesHudHandler.removeCallbacks(mGcubesHudRefreshRunnable);
+        }
+    }
+
+    private void refreshGcubesHud() {
+        if (!mGcubesHudActive || mGcubesHud == null) return;
+        if (!OnlineSessionStore.isOnline(this) || !OnlineAccountClient.isConfigured()) {
+            mGcubesHud.setText("GCubes · local profile");
+            scheduleGcubesHudRefresh();
+            return;
+        }
+
+        final String token = OnlineSessionStore.getToken(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final org.json.JSONObject balanceData = OnlineAccountClient.fetchBalance(token);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (!mGcubesHudActive || mGcubesHud == null) return;
+                        if (balanceData != null) {
+                            OnlineSessionStore.updateGcubes(EchoesActivity.this,
+                                    balanceData.optInt("amount", -1));
+                        }
+                        int cached = OnlineSessionStore.getGcubes(EchoesActivity.this);
+                        if (balanceData != null && cached >= 0) {
+                            mGcubesHud.setText("GCubes · " + cached);
+                        } else if (cached >= 0) {
+                            mGcubesHud.setText("GCubes · " + cached + " (offline)");
+                        } else {
+                            mGcubesHud.setText("GCubes · unavailable");
+                        }
+                        scheduleGcubesHudRefresh();
+                    }
+                });
+            }
+        }, "InGameWalletRefresh").start();
+    }
+
+    private void scheduleGcubesHudRefresh() {
+        if (mGcubesHudActive && mGcubesHudHandler != null && mGcubesHudRefreshRunnable != null) {
+            mGcubesHudHandler.removeCallbacks(mGcubesHudRefreshRunnable);
+            mGcubesHudHandler.postDelayed(mGcubesHudRefreshRunnable, 20000L);
+        }
     }
 
     public String getRootPath() {
@@ -828,8 +1506,13 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
     }
 
     private String getSDCardPath() {
-        boolean sdCardExist = Environment.getExternalStorageState().equals(android.os.Environment.MEDIA_MOUNTED);
-        return (sdCardExist ? new File(Environment.getExternalStorageDirectory(), "SandBoxOL/BlockMan").getPath() : getDir("BlockMan", MODE_PRIVATE).getPath());
+        // Keep writable map/config data in app-private storage. This works on
+        // modern Android releases without requiring broad external-storage access.
+        File privateBase = getDir("BlockMan", MODE_PRIVATE);
+        if (!privateBase.exists() && !privateBase.mkdirs()) {
+            Log.w(TAG, "Could not create app-private BlockMan storage: " + privateBase.getPath());
+        }
+        return privateBase.getPath();
     }
 
     public String getMapPath() {

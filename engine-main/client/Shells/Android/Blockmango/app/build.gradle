@@ -1,6 +1,13 @@
 import com.google.gson.Gson
 apply plugin: 'com.android.application'
 
+// Intentionally blank by default; never invent an online endpoint for credentials.
+// Build with -PstandaloneApiBaseUrl=https://YOUR-PROJECT.vercel.app to enable online accounts.
+def standaloneApiBaseUrl = (project.hasProperty('standaloneApiBaseUrl')
+        ? project.property('standaloneApiBaseUrl')
+        : (System.getenv('BMG_STANDALONE_API_BASE_URL') ?: '')).toString()
+def escapedStandaloneApiBaseUrl = standaloneApiBaseUrl.replace("\\", "\\\\").replace("\"", "\\\"")
+
 android {
     compileSdkVersion 26
     buildToolsVersion "26.0.2"
@@ -14,6 +21,7 @@ android {
 
 //        buildConfigField "String", "MINI_GAME_SERVER_URL", "\"http://dev.sandboxol.com:8945\""
 //        buildConfigField "String", "BLOCK_MAN_MINI_GAME_DISPATCH_URL", "\"http://120.92.133.131:9902\""
+        buildConfigField "String", "STANDALONE_API_BASE_URL", "\"${escapedStandaloneApiBaseUrl}\""
 
         buildConfigField "String", "MINI_GAME_SERVER_URL", "\"http://120.92.158.119\""
         buildConfigField "String", "BLOCK_MAN_MINI_GAME_DISPATCH_URL", "\"http://120.92.133.131:9902\""
@@ -32,10 +40,16 @@ android {
 
     signingConfigs {
         release {
-            storeFile file('blockmango.keystore')
-            storePassword '111111'
-            keyAlias 'fbzz'
-            keyPassword '111111'
+            // Sideload builds use a short-lived test key supplied by the
+            // runner. Never package the repository's legacy signing key.
+            def testKeystore = System.getenv('ANDROID_TEST_KEYSTORE')
+            def testStorePassword = System.getenv('ANDROID_TEST_STORE_PASSWORD')
+            if (testKeystore && testStorePassword) {
+                storeFile file(testKeystore)
+                storePassword testStorePassword
+                keyAlias 'android-sideload'
+                keyPassword testStorePassword
+            }
         }
     }
 

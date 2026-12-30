@@ -13,6 +13,9 @@ module.exports = function handler(req, res) {
       health: true,
       localSessions: true,
       gameConfig: true,
+      persistentAccounts: Boolean(process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN && process.env.BMG_AUTH_SECRET),
+      persistentGcubesWallet: Boolean(process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN && process.env.BMG_AUTH_SECRET),
+      multiplayerLobbyMetadata: Boolean(process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN && process.env.BMG_AUTH_SECRET),
       raknetTransport: false
     },
     note: "HTTP API only. Game traffic uses the native RakNet server, not this endpoint."

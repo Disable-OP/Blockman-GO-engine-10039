@@ -36,7 +36,7 @@ namespace GameClient
 			return PathUtil::ConcatPath(getMapRootPath(), mapName);
 		}
 
-		bool mapExistsAndValid(const String& mapName, const std::string& mapNameReal);
+		bool mapExistsAndValid(const String& mapName, const std::string& mapNameReal, const String& mapUrl);
 		HttpPromise downloadMap(const String& mapName, const String& mapUrl, const std::string& mapNameReal);
 		bool checkMd5(const String& mapPath);
 		void delelteMap(const String& mapName, const String& mapUrl);

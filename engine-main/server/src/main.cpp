@@ -65,6 +65,7 @@ RoomGameConfig getRGConfigFromCmdline(const char* cfgJsonStr) {
 	cfg.commonScriptDir = doc->HasMember("scriptcommondir") ? doc->FindMember("scriptcommondir")->value.GetString() : "";
 	cfg.testScriptCommonDir = doc->HasMember("testscriptcommondir") ? doc->FindMember("testscriptcommondir")->value.GetString() : "";
 	cfg.mapDir = doc->HasMember("mapdir") ? doc->FindMember("mapdir")->value.GetString() : "";
+	cfg.testGameDataDir = doc->HasMember("testgamedatadir") ? doc->FindMember("testgamedatadir")->value.GetString() : "";
 	cfg.gameId = doc->HasMember("id") ? doc->FindMember("id")->value.GetString() : "";
 	cfg.mapID = doc->HasMember("mapid") ? doc->FindMember("mapid")->value.GetString() : "";
 	cfg.gameName = doc->HasMember("name") ? doc->FindMember("name")->value.GetString() : "";
