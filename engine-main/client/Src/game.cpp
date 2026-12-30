@@ -197,18 +197,26 @@ namespace GameClient
 		m_gameType = gameType;
 		m_isMultiplayer = isMultiplayer == 1;
 
-		// parse mapNameReal from mapUrl
-		std::string mapUrlStr(mapUrl);
-		std::string mapNameReal("");
-
-		if (mapUrlStr.find_last_of("/") != mapUrlStr.npos)
+		// Parse the archive basename from the URL path only. Signed URLs may
+		// contain query parameters/fragments after ".zip"; these are not part
+		// of the on-disk filename or the cache identity (the full URL is stored
+		// separately as the provenance marker).
+		std::string mapUrlStr(mapUrl ? mapUrl : "");
+		const size_t queryOrFragment = mapUrlStr.find_first_of("?#");
+		if (queryOrFragment != std::string::npos)
 		{
-			mapNameReal = mapUrlStr.substr(mapUrlStr.find_last_of("/") + 1);
+			mapUrlStr.erase(queryOrFragment);
 		}
-
-		if (mapNameReal.find(".zip") != mapNameReal.npos)
+		std::string mapNameReal("");
+		const size_t lastSlash = mapUrlStr.find_last_of("/");
+		if (lastSlash != std::string::npos)
 		{
-			mapNameReal = mapNameReal.substr(0, mapNameReal.find(".zip"));
+			mapNameReal = mapUrlStr.substr(lastSlash + 1);
+		}
+		const size_t zipExtension = mapNameReal.rfind(".zip");
+		if (zipExtension != std::string::npos && zipExtension + 4 == mapNameReal.size())
+		{
+			mapNameReal.erase(zipExtension);
 		}
 
 		String WorldName = "";
@@ -308,7 +316,7 @@ namespace GameClient
 		{
 			onDownloadMapSuccess();
 		}
-		else if (!GameClient::MapManager::Instance()->mapExistsAndValid(mapName, mapNameReal))
+		else if (!GameClient::MapManager::Instance()->mapExistsAndValid(mapName, mapNameReal, String(mapUrl)))
 #endif
 		{
 			BLOCKMAN::HttpPromise httpPromise = GameClient::MapManager::Instance()->downloadMap(mapName, mapUrl, mapNameReal);
@@ -505,9 +513,7 @@ namespace GameClient
 
 	bool CGame::exitGame()
 	{
-#if LORD_PLATFORM != LORD_PLATFORM_WINDOWS
-		GameClient::MapManager::Instance()->delelteMap(m_mapName, m_mapUrl);
-#endif
+
 		if (m_network && m_network->isConnected())
 		{
 			m_network->logout();
@@ -623,9 +629,7 @@ namespace GameClient
 		{
 			m_network->logout();
 		}
-#if LORD_PLATFORM != LORD_PLATFORM_WINDOWS
-		GameClient::MapManager::Instance()->delelteMap(m_mapName, m_mapUrl);
-#endif
+
 		m_subscriptionGuard.unsubscribeAll();
 		UnloadSetting();
 		LordSafeDelete(m_blockman);
