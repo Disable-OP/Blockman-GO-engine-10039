@@ -517,7 +517,7 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
             item.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View view) {
                     if (destination == 0 || destination == 1) showMainMenu(mCurrentUsername);
-                    else if (destination == 2) showFeatureScreen("Discover", "Choose a minigame, then use its Map URL control to configure a native Blockman map archive.");
+                    else if (destination == 2) showMultiplayerScreen();
                     else if (destination == 3) showFeatureScreen("Inventory", "The world inventory is native-game state. Cloud inventory persistence has not yet been connected to this screen.");
                     else showProfileScreen();
                 }
@@ -559,6 +559,270 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
                                 android.widget.Toast.LENGTH_LONG).show();
                     }
                 }).show();
+    }
+
+
+    private boolean hasOnlineLobbySession() {
+        return OnlineAccountClient.isConfigured()
+                && OnlineSessionStore.isOnline(this)
+                && OnlineSessionStore.getToken(this).length() > 0;
+    }
+
+    private long numericOnlineUserId() {
+        String userId = OnlineSessionStore.getUserId(this);
+        if (userId != null && userId.length() >= 16) {
+            try {
+                long value = new java.math.BigInteger(userId.substring(userId.length() - 16), 16).longValue()
+                        & Long.MAX_VALUE;
+                if (value > 0L) return value;
+            } catch (RuntimeException ignored) {
+                // Use a nonzero stable fallback when an older session uses a different ID format.
+            }
+        }
+        long fallback = Math.abs((long) OnlineSessionStore.getUsername(this).hashCode()) + 1L;
+        return fallback > 0L ? fallback : 1L;
+    }
+
+    private void showMultiplayerScreen() {
+        final LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(16), dp(16), dp(16));
+        root.setBackgroundColor(Color.rgb(244, 202, 151));
+
+        TextView heading = makeHeading("Multiplayer", 25);
+        heading.setTextColor(Color.rgb(105, 56, 22));
+        root.addView(heading);
+
+        TextView details = new TextView(this);
+        details.setText("Accounts and room listings use the configured Vercel API. Real shared gameplay connects directly to a native RakNet server on a VPS; Vercel does not relay game packets. A room without a configured server is only a saved lobby record.");
+        details.setTextColor(Color.rgb(112, 77, 42));
+        details.setTextSize(13);
+        details.setPadding(0, dp(8), 0, dp(12));
+        root.addView(details);
+
+        final TextView status = new TextView(this);
+        status.setTextColor(Color.rgb(105, 56, 22));
+        status.setTextSize(14);
+        status.setText(hasOnlineLobbySession()
+                ? "Ready to load authenticated rooms."
+                : "Sign in with an online account and configure the HTTPS API URL to use online rooms.");
+        root.addView(status);
+
+        LinearLayout createModes = new LinearLayout(this);
+        createModes.setOrientation(LinearLayout.VERTICAL);
+        createModes.setPadding(0, dp(10), 0, dp(10));
+        root.addView(createModes);
+
+        final LinearLayout roomList = new LinearLayout(this);
+        roomList.setOrientation(LinearLayout.VERTICAL);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(roomList);
+        LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        root.addView(scroll, scrollParams);
+
+        String[] modeNames = {"BedWars lobby", "SkyBlock", "Jail Break", "Local world"};
+        String[] modeIds = {"g1046", "g1048", "g1014", "g_local"};
+        for (int i = 0; i < modeIds.length; i++) {
+            final String gameType = modeIds[i];
+            Button create = new Button(this);
+            create.setText("Create room · " + modeNames[i]);
+            styleActionButton(create);
+            create.setEnabled(hasOnlineLobbySession());
+            LinearLayout.LayoutParams createParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            createParams.bottomMargin = dp(4);
+            createModes.addView(create, createParams);
+            create.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    createOnlineRoom(gameType, status, roomList);
+                }
+            });
+        }
+
+        Button refresh = new Button(this);
+        refresh.setText("Refresh room list");
+        styleActionButton(refresh);
+        refresh.setEnabled(hasOnlineLobbySession());
+        root.addView(refresh, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        refresh.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) { refreshOnlineRooms(status, roomList); }
+        });
+
+        Button back = new Button(this);
+        back.setText("Back to main menu");
+        styleActionButton(back);
+        root.addView(back, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) { showMainMenu(mCurrentUsername); }
+        });
+
+        setContentView(root);
+        if (hasOnlineLobbySession()) refreshOnlineRooms(status, roomList);
+    }
+
+    private void refreshOnlineRooms(final TextView status, final LinearLayout roomList) {
+        if (!hasOnlineLobbySession()) {
+            status.setText("Online API or online login is missing. Device-local SQLite accounts do not create online sessions.");
+            return;
+        }
+        status.setText("Loading rooms from the online lobby service...");
+        roomList.removeAllViews();
+        final String token = OnlineSessionStore.getToken(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final org.json.JSONObject response = OnlineAccountClient.fetchRooms(token);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing()) return;
+                        roomList.removeAllViews();
+                        if (response == null) {
+                            status.setText("Could not load rooms. Check the Vercel deployment, Redis configuration, and session token.");
+                            return;
+                        }
+                        boolean transportConfigured = response.optBoolean("transportConfigured", false);
+                        status.setText(transportConfigured
+                                ? "Native endpoint configured. Rooms still require a compatible running RakNet server."
+                                : "Lobby service is online, but no native VPS endpoint is configured yet.");
+                        org.json.JSONArray rooms = response.optJSONArray("rooms");
+                        if (rooms == null || rooms.length() == 0) {
+                            TextView empty = new TextView(EchoesActivity.this);
+                            empty.setText("No rooms yet. Create one above.");
+                            empty.setTextColor(Color.rgb(112, 77, 42));
+                            empty.setPadding(0, dp(10), 0, dp(10));
+                            roomList.addView(empty);
+                            return;
+                        }
+                        for (int i = 0; i < rooms.length(); i++) {
+                            final org.json.JSONObject room = rooms.optJSONObject(i);
+                            if (room == null) continue;
+                            final String roomId = room.optString("id", "");
+                            final String gameType = room.optString("gameType", "g_local");
+                            LinearLayout row = new LinearLayout(EchoesActivity.this);
+                            row.setOrientation(LinearLayout.VERTICAL);
+                            row.setPadding(dp(10), dp(8), dp(10), dp(8));
+                            row.setBackground(roundedBackground(Color.rgb(255, 232, 190), Color.rgb(166, 105, 57)));
+                            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                            rowParams.bottomMargin = dp(8);
+                            roomList.addView(row, rowParams);
+
+                            TextView summary = new TextView(EchoesActivity.this);
+                            summary.setText(room.optString("gameType", "unknown") + " · "
+                                    + room.optString("ownerUsername", "Player") + " · "
+                                    + room.optInt("playerCount", 0) + "/" + room.optInt("maxPlayers", 0)
+                                    + "\n" + room.optString("state", "unknown")
+                                    + (room.optBoolean("transportReady", false) ? " · native server attached" : " · no native server"));
+                            summary.setTextColor(Color.rgb(105, 56, 22));
+                            summary.setTextSize(13);
+                            row.addView(summary);
+
+                            Button join = new Button(EchoesActivity.this);
+                            join.setText("Join room");
+                            styleActionButton(join);
+                            join.setEnabled(roomId.matches("[a-fA-F0-9]{16}"));
+                            row.addView(join);
+                            join.setOnClickListener(new View.OnClickListener() {
+                                @Override public void onClick(View view) {
+                                    joinOnlineRoom(roomId, gameType, status, roomList);
+                                }
+                            });
+                        }
+                    }
+                });
+            }
+        }, "OnlineRoomList").start();
+    }
+
+    private void createOnlineRoom(final String gameType, final TextView status,
+                                  final LinearLayout roomList) {
+        if (!hasOnlineLobbySession()) {
+            status.setText("Use an online account session before creating an online room.");
+            return;
+        }
+        status.setText("Creating room for " + gameType + "...");
+        final String token = OnlineSessionStore.getToken(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final org.json.JSONObject response = OnlineAccountClient.changeRoom(
+                        token, "create", gameType, null, 8);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing()) return;
+                        org.json.JSONObject room = response == null ? null : response.optJSONObject("room");
+                        org.json.JSONObject transport = response == null ? null : response.optJSONObject("transport");
+                        if (room == null || transport == null) {
+                            status.setText("Room creation failed. Check Redis, API secrets, and the room endpoint logs.");
+                            return;
+                        }
+                        if (!transport.optBoolean("ready", false)) {
+                            status.setText("Room record created, but no live native VPS endpoint is configured. Set BMG_RAKNET_HOST and BMG_RAKNET_PORT in Vercel.");
+                            refreshOnlineRooms(status, roomList);
+                            return;
+                        }
+                        String host = transport.optString("host", "");
+                        int port = transport.optInt("port", 0);
+                        if (!startRemoteRoom(gameType, host, port)) {
+                            status.setText("Room created, but the native endpoint details were invalid.");
+                        }
+                    }
+                });
+            }
+        }, "OnlineRoomCreate").start();
+    }
+
+    private void joinOnlineRoom(final String roomId, final String gameType,
+                                final TextView status, final LinearLayout roomList) {
+        if (!hasOnlineLobbySession()) {
+            status.setText("Use an online account session before joining an online room.");
+            return;
+        }
+        status.setText("Joining " + roomId + "...");
+        final String token = OnlineSessionStore.getToken(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final org.json.JSONObject response = OnlineAccountClient.changeRoom(
+                        token, "join", null, roomId, 8);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing()) return;
+                        org.json.JSONObject transport = response == null ? null : response.optJSONObject("transport");
+                        String joinedGameType = response == null ? gameType : response.optString("gameType", gameType);
+                        if (response == null || transport == null) {
+                            status.setText("Join failed. The room may be full/expired or the service is unavailable.");
+                            return;
+                        }
+                        if (!transport.optBoolean("ready", false)) {
+                            status.setText("You joined the lobby record, but no native VPS endpoint is attached. No gameplay connection was started.");
+                            refreshOnlineRooms(status, roomList);
+                            return;
+                        }
+                        String host = transport.optString("host", "");
+                        int port = transport.optInt("port", 0);
+                        if (!startRemoteRoom(joinedGameType, host, port)) {
+                            status.setText("Joined the room but the native server endpoint could not be selected.");
+                        }
+                    }
+                });
+            }
+        }, "OnlineRoomJoin").start();
+    }
+
+    private boolean startRemoteRoom(String gameType, String host, int port) {
+        String mapUrl = MapUrlStore.get(this, gameType);
+        boolean selected = EchoesGLSurfaceView.setSelectedRemoteGame(
+                gameType, gameType, mapUrl, mCurrentUsername, host, port,
+                OnlineSessionStore.getToken(this), numericOnlineUserId());
+        if (!selected) {
+            android.widget.Toast.makeText(this, "Invalid native server address or online session.", android.widget.Toast.LENGTH_LONG).show();
+            return false;
+        }
+        android.widget.Toast.makeText(this, "Connecting directly to native server " + host + ":" + port
+                + ". A compatible server and map resources must already be deployed.", android.widget.Toast.LENGTH_LONG).show();
+        startGameInitialization();
+        return true;
     }
 
     private void showFeatureScreen(String title, String detail) {
