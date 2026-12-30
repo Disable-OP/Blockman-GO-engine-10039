@@ -383,11 +383,12 @@ public final class NativeMapPreloader {
     }
 
     private static int countRegionFiles(File mapDirectory) {
-        // ChunkProviderServerFile binds AnvilManager to this exact region folder;
-        // counting arbitrary nested *.mca files would misclassify unrelated assets.
-        File regionDirectory = new File(mapDirectory, "region");
-        if (!regionDirectory.isDirectory()) return 0;
-        File[] children = regionDirectory.listFiles();
+        // This engine revision passes Root::getMapPath() directly into
+        // AnvilManager. getAnvilFilePath() appends "r.<x>.<z>.mca" to that
+        // path, and loadAllAnvilsInDirectory enumerates that same directory.
+        // Consequently the authoritative region files live directly inside
+        // the map root, not in Minecraft Java's usual nested "region/" folder.
+        File[] children = mapDirectory.listFiles();
         if (children == null) return 0;
         int count = 0;
         for (File child : children) {
