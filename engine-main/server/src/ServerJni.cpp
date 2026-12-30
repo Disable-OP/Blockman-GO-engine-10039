@@ -78,6 +78,7 @@ Server*                 g_serverInstance = nullptr;
 // Anonymous-namespace holder for the seed the Java side handed us.
 // Set by nativeServerStart, read by serverThreadMain.
 std::atomic<int64_t> g_serverWorldSeed{0};
+std::atomic<bool>    g_serverStopRequested{false};
 int                  g_serverWorldType = 0;  // 0 = TERRAIN_TYPE_DEFAULT (vanilla overworld)
 
 // The server thread boots Server with a synthesised standalone config:
@@ -147,7 +148,25 @@ void serverThreadMain()
 
                 server = new Server();
                 server->init(cfg);
+                // If Android requested stop while the server was initializing,
+                // clean up here instead of opening a socket after the screen returned
+                // to the menu.
+                if (g_serverStopRequested.load())
+                {
+                        LOGI("Stop requested during server initialization; aborting startup");
+                        server->unInit();
+                        delete server;
+                        server = nullptr;
+                        std::lock_guard<std::mutex> lk(g_stateMutex);
+                        g_serverInstance = nullptr;
+                        g_serverState = ServerState::IDLE;
+                        return;
+                }
                 server->start();
+                if (g_serverStopRequested.load())
+                {
+                        server->setStopEvent();
+                }
                 // start() has bound the RakNet socket — mark RUNNING so the Java
                 // readiness poll (ServerService.isRunning()) unblocks and the client
                 // connects only now. This removes the old blind-500ms-sleep race
@@ -215,6 +234,7 @@ Java_com_sandboxol_blockmango_ServerService_nativeServerStart(
                         return;
                 }
                 g_serverState = ServerState::STARTING;
+                g_serverStopRequested.store(false);
         }
 
         g_serverPort = port ? port : 19130;
@@ -257,9 +277,15 @@ Java_com_sandboxol_blockmango_ServerService_nativeServerStop(JNIEnv*, jclass)
         Server* target = nullptr;
         {
                 std::lock_guard<std::mutex> lk(g_stateMutex);
+                if (g_serverState == ServerState::IDLE)
+                {
+                        LOGI("nativeServerStop: server is already idle");
+                        return;
+                }
+                g_serverStopRequested.store(true);
                 if (g_serverState != ServerState::RUNNING)
                 {
-                        LOGW("nativeServerStop: server not running (state=%d) — ignoring", (int)g_serverState);
+                        LOGI("nativeServerStop: stop recorded while startup/shutdown is in progress (state=%d)", (int)g_serverState);
                         return;
                 }
                 target = g_serverInstance;
