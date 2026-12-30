@@ -116,8 +116,12 @@ public final class NativeMapPreloader {
             writeText(serverStageUrlFile, url);
         }
 
-        int regionCount = countRegionFiles(serverStageDirectory);
-        Log.i(TAG, "Staged map " + gameType + "/" + baseName + " for native server; region files=" + regionCount);
+        // The archive may use the common nested "region/" layout, while this
+        // engine fork's AnvilManager reads r.x.z.mca at the map-root itself.
+        // Normalize only the server staging copy; keep the validated client-cache
+        // archive and manifest byte-for-byte unchanged.
+        int regionCount = normalizeServerRegionLayout(serverStageDirectory);
+        Log.i(TAG, "Staged map " + gameType + "/" + baseName + " for native server; root region files=" + regionCount);
         return new Result(gameType, baseName, url, extractedDirectory.getAbsolutePath(),
                 serverStageDirectory.getAbsolutePath(), regionCount);
     }
@@ -382,14 +386,31 @@ public final class NativeMapPreloader {
         return count;
     }
 
-    private static int countRegionFiles(File mapDirectory) {
+    private static int normalizeServerRegionLayout(File mapDirectory) throws IOException {
         // This engine revision passes Root::getMapPath() directly into
-        // AnvilManager. getAnvilFilePath() appends "r.<x>.<z>.mca" to that
-        // path, and loadAllAnvilsInDirectory enumerates that same directory.
-        // Consequently the authoritative region files live directly inside
-        // the map root, not in Minecraft Java's usual nested "region/" folder.
+        // AnvilManager; getAnvilFilePath() appends "r.<x>.<z>.mca" to that
+        // exact directory. Some archives instead store those files under
+        // region/. Copy them into the server's expected map root, without
+        // changing the checksum-verified source tree.
+        File nestedRegionDirectory = new File(mapDirectory, "region");
+        if (nestedRegionDirectory.isDirectory()) {
+            File[] nestedFiles = nestedRegionDirectory.listFiles();
+            if (nestedFiles == null) throw new IOException("Could not inspect nested Anvil region directory.");
+            for (File nested : nestedFiles) {
+                if (!nested.isFile() || !nested.getName().matches("r\\.-?[0-9]+\\.-?[0-9]+\\.mca")) continue;
+                File rootFile = new File(mapDirectory, nested.getName());
+                if (rootFile.exists()) {
+                    if (!md5File(rootFile).equals(md5File(nested))) {
+                        throw new IOException("Conflicting root and nested region files share the name " + nested.getName());
+                    }
+                } else {
+                    copyFile(nested, rootFile);
+                }
+            }
+        }
+
         File[] children = mapDirectory.listFiles();
-        if (children == null) return 0;
+        if (children == null) throw new IOException("Could not inspect the staged map directory.");
         int count = 0;
         for (File child : children) {
             if (child.isFile() && child.getName().matches("r\\.-?[0-9]+\\.-?[0-9]+\\.mca")) {
