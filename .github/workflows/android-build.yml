@@ -30,6 +30,7 @@ on:
     branches:
       - main
       - diagnostic/trace-viewer-ui
+      - feature/mapurls-profile-multiplayer
   workflow_dispatch:
     inputs:
       build_type:
