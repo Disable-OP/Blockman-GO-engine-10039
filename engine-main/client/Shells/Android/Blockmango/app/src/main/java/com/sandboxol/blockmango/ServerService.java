@@ -32,6 +32,7 @@ public class ServerService extends Service {
     private static final String TAG = "BlockmanServerService";
     private static final Object START_LOCK = new Object();
     private static volatile String activeGameType = "";
+    private static volatile boolean stopRequested = false;
 
     /** Default UDP port the server binds on 0.0.0.0 (client connects to 127.0.0.1). */
     public static final int DEFAULT_PORT = 19130;
@@ -89,7 +90,7 @@ public class ServerService extends Service {
                 }
 
                 if (!nativeServerIsIdle()) {
-                    if (nativeServerIsRunning() && gameType.equals(activeGameType)) {
+                    if (nativeServerIsRunning() && gameType.equals(activeGameType) && !stopRequested) {
                         Log.i(TAG, "Reusing running native server for " + gameType);
                         return true;
                     }
@@ -129,6 +130,7 @@ public class ServerService extends Service {
 
                 nativeServerStart(port, workDir, seed, gameType);
                 activeGameType = gameType;
+                stopRequested = false;
                 Log.i(TAG, "Server start requested on port " + port + ", workDir=" + workDir
                         + ", gameType=" + gameType);
                 return true;
@@ -140,6 +142,7 @@ public class ServerService extends Service {
     }
 
     public static void stopInProcess() {
+        stopRequested = true;
         try {
             nativeServerStop();
             Log.i(TAG, "Server stop requested");
