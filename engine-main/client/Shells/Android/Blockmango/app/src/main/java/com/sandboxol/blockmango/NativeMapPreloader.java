@@ -15,6 +15,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -89,6 +91,7 @@ public final class NativeMapPreloader {
                 deleteTree(extractedDirectory);
                 throw new IOException("The downloaded ZIP does not contain a root checksums.md5. It is not a valid native map archive.");
             }
+            verifyNativeChecksums(extractedDirectory);
             writeText(sourceUrlFile, url);
             deleteTree(partialUrlFile);
         }
@@ -278,6 +281,93 @@ public final class NativeMapPreloader {
             normalized.append(segment);
         }
         return normalized.toString();
+    }
+
+    /**
+     * Mirrors the native ChecksumUtil contract before the server sees the files:
+     * each non-manifest file must be named once with a 32-hex MD5 digest followed
+     * by two separator characters and a relative path. The manifest itself is
+     * excluded from its own digest list and from the expected entry count.
+     */
+    private static void verifyNativeChecksums(File root) throws IOException {
+        File manifest = new File(root, "checksums.md5");
+        if (!manifest.isFile()) throw new IOException("Native map checksum manifest is missing.");
+        BufferedReader reader = null;
+        Set<String> expectedFiles = new HashSet<String>();
+        try {
+            reader = new BufferedReader(new FileReader(manifest));
+            String line;
+            int lineNumber = 0;
+            while ((line = reader.readLine()) != null) {
+                lineNumber++;
+                if (line.trim().length() == 0) continue;
+                if (line.length() < 35) {
+                    throw new IOException("Invalid checksums.md5 line " + lineNumber + ".");
+                }
+                String expected = line.substring(0, 32).toLowerCase(Locale.US);
+                if (!expected.matches("[a-f0-9]{32}") ||
+                        line.charAt(32) != ' ' || line.charAt(33) != ' ') {
+                    throw new IOException("Invalid MD5 entry separator or digest on line " + lineNumber + ".");
+                }
+                String relative = normalizeEntryName(line.substring(34).trim()).replace('\\', '/');
+                if (relative.length() == 0 || "checksums.md5".equals(relative) ||
+                        !expectedFiles.add(relative)) {
+                    throw new IOException("Invalid or duplicate checksum path on line " + lineNumber + ".");
+                }
+
+                File source = new File(root, relative);
+                String canonicalRoot = root.getCanonicalPath() + File.separator;
+                String canonicalSource = source.getCanonicalPath();
+                if (!canonicalSource.startsWith(canonicalRoot) || !source.isFile()) {
+                    throw new IOException("A checksummed map file is missing or unsafe: " + relative);
+                }
+                String actual = md5File(source);
+                if (!expected.equals(actual)) {
+                    throw new IOException("MD5 mismatch for native map file: " + relative);
+                }
+            }
+        } finally {
+            closeQuietly(reader);
+        }
+        int actualFiles = countAllFiles(root);
+        if (expectedFiles.isEmpty() || actualFiles != expectedFiles.size() + 1) {
+            throw new IOException("Native map archive file count does not match checksums.md5.");
+        }
+    }
+
+    private static String md5File(File file) throws IOException {
+        final MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("MD5");
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IOException("MD5 digest provider is unavailable.");
+        }
+        InputStream input = null;
+        try {
+            input = new BufferedInputStream(new FileInputStream(file), BUFFER_SIZE);
+            byte[] buffer = new byte[BUFFER_SIZE];
+            int read;
+            while ((read = input.read(buffer)) != -1) digest.update(buffer, 0, read);
+            byte[] bytes = digest.digest();
+            StringBuilder output = new StringBuilder(bytes.length * 2);
+            for (byte value : bytes) {
+                output.append(String.format(Locale.US, "%02x", value & 0xff));
+            }
+            return output.toString();
+        } finally {
+            closeQuietly(input);
+        }
+    }
+
+    private static int countAllFiles(File root) throws IOException {
+        File[] children = root.listFiles();
+        if (children == null) throw new IOException("Could not inspect extracted map files.");
+        int count = 0;
+        for (File child : children) {
+            if (child.isDirectory()) count += countAllFiles(child);
+            else if (child.isFile()) count++;
+        }
+        return count;
     }
 
     private static int countRegionFiles(File mapDirectory) {
