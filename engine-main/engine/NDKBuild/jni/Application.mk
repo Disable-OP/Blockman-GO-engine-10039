@@ -1,6 +1,6 @@
-# The ARMv7 is significanly faster due to the use of the hardware FPU
+# Default Android native ABI: 64-bit ARM (modern Android phones).
 APP_MODULES := libLordCore libLordGLES2Render
-APP_ABI := armeabi-v7a
+APP_ABI := arm64-v8a
 APP_PLATFORM := android-15
 APP_STL := gnustl_static
 LOCAL_CXXFLAGS := -gstabs+

@@ -1,5 +1,5 @@
-# The ARMv7 is significanly faster due to the use of the hardware FPU
-APP_ABI := armeabi-v7a
+# Default Android native ABI: 64-bit ARM (modern Android phones).
+APP_ABI := arm64-v8a
 APP_PLATFORM := android-15
 APP_STL := gnustl_shared
 #APP_CFLAG := -g -ggdb -O0 -gstabs+

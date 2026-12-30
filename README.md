@@ -74,8 +74,8 @@ Full per-folder breakdown: [`docs/PROJECT_STRUCTURE.md`](docs/PROJECT_STRUCTURE.
 
 This repository targets:
 
-- **Android client** (`libBlockMan.so`): `armeabi-v7a` (current; arm64-v8a planned once gnustl → c++_shared migration lands).
-- **Android server** (`libGameServer.so`): same ABI as the client; runs in-process on the phone.
+- **Android client** (`libBlockMan.so`): `arm64-v8a` (current CI target; Release APK built and verified on 2026-12-22). The older `gnustl` toolchain is retained for now; a `c++_shared` migration remains future build-system work, not a prerequisite for this tested ARM64 build. All Android `Application.mk` files across the client, engine, logic, libraries, dependencies, and clothes modules now default to `APP_ABI := arm64-v8a`.
+- **Android server** (`libGameServer.so`): built for the same ABI as the client; runs in-process on the phone.
 - **Win32 client** ("WinShell-Blockman", `WinShell.exe`): kept as a parallel development target. Same `CGame` API; only the `SoundEngine` + `ShellInterface` differ. Built via `engine-main/client/Shells/Win32/WinShell.sln` (VS 2017+ toolset v143).
 - **Win32 server** (`GameServer.exe`): same source as Android/Linux server, built via `engine-main/server/WinServer.sln`.
 - **Linux server** (`Server` binary): built via `engine-main/server/CMakeLists.txt` with `-DLORD_PLATFORM_LINUX=ON`. Useful for headless testing.
@@ -88,13 +88,13 @@ A single workflow exists at [`.github/workflows/android-build.yml`](.github/work
 
 The workflow:
 1. Sets up NDK r17c (the only NDK version that supports the project's legacy `gnustl_static` STL — `gnustl` was removed in NDK r22).
-2. Builds the third-party deps (FreeImage, FreeType, LuaJIT, zlib) for `armeabi-v7a` via `ndk-build`.
+2. Builds the third-party deps (FreeImage, FreeType, LuaJIT, zlib) for the selected ABI (currently `arm64-v8a`) via `ndk-build`.
 3. Builds the engine + logic + client native libs via `ndk-build`.
 4. Builds the server shared library (`libGameServer.so`) via CMake with the Android toolchain.
-5. Assembles the debug APK via Gradle.
+5. Assembles the `Release` APK via Gradle (Play Store-specific `lintVitalRelease` is skipped for sideload testing).
 6. Uploads the APK + `libGameServer.so` as workflow artifacts (30-day retention).
 
-The first run will likely fail because the prebuilt deps are not checked in — see [`docs/ROADMAP.md`](docs/ROADMAP.md) M1 for the gnustl → c++_shared migration plan.
+The ARM64 Release APK build and a five-minute Android ARM64 emulator launch check passed on 2026-12-22. See [`docs/ROADMAP.md`](docs/ROADMAP.md) M2 for the longer-term build-system and STL migration plan.
 
 ---
 

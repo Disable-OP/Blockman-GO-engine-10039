@@ -51,9 +51,15 @@ namespace BLOCKMAN
 		// arrives, injectChunk() puts the real chunk in the cache. The next
 		// frame's getChunk() hits the cache.
 		auto network = GameClient::CGame::Instance()->getNetwork();
-		if (network && network->getSender())
+		if (network && network->getSender() && network->isConnected())
 		{
+			LordLogInfo("ChunkServiceClient: requesting missing chunk (%d, %d)", x, z);
 			network->getSender()->sendRequestChunk(x, z);
+		}
+		else
+		{
+			LordLogWarning("ChunkServiceClient: chunk miss (%d, %d), network unavailable (network=%d connected=%d)",
+				x, z, network ? 1 : 0, (network && network->isConnected()) ? 1 : 0);
 		}
 	}
 }

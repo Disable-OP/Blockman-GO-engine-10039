@@ -68,6 +68,7 @@ enum class ServerState
 std::mutex              g_stateMutex;
 ServerState             g_serverState = ServerState::IDLE;
 std::string             g_serverWorkDir;
+std::string             g_serverGameType = "g_local";
 int                     g_serverPort = 19130;
 
 // Guarded by g_stateMutex. The Server instance is owned by the server
@@ -77,7 +78,19 @@ Server*                 g_serverInstance = nullptr;
 // Anonymous-namespace holder for the seed the Java side handed us.
 // Set by nativeServerStart, read by serverThreadMain.
 std::atomic<int64_t> g_serverWorldSeed{0};
+std::atomic<bool>    g_serverStopRequested{false};
 int                  g_serverWorldType = 0;  // 0 = TERRAIN_TYPE_DEFAULT (vanilla overworld)
+
+// getFilesDir().getAbsolutePath() does not include a trailing separator.
+// Keep the asset paths valid whether the caller supplied one or not.
+std::string joinWorkPath(const std::string& base, const char* relative)
+{
+        if (base.empty()) return std::string(relative ? relative : "");
+        std::string result = base;
+        if (result[result.size() - 1] != '/') result += "/";
+        result += (relative ? relative : "");
+        return result;
+}
 
 // The server thread boots Server with a synthesised standalone config:
 //   - DISABLE_ROOM=1  (no external room server)
@@ -101,19 +114,35 @@ void serverThreadMain()
 
         try {
                 RoomGameConfig cfg;
-                cfg.gameId = "g_local";
-                cfg.gameName = "blockman-go-local";
+                const std::string selectedGameType = g_serverGameType.empty() ? "g_local" : g_serverGameType;
+                const bool hasNativeMapRoute = selectedGameType != "g_local";
+                const std::string serverGameName = hasNativeMapRoute ? selectedGameType : "blockman-go-local";
+                cfg.gameId = selectedGameType;
+                cfg.gameName = serverGameName;
                 cfg.gameIp = "0.0.0.0";
                 cfg.serverPort = g_serverPort;
                 cfg.monitorAddr = "";                 // empty → RoomClient is skipped (DISABLE_ROOM)
-                cfg.gameType = "";
+                cfg.gameType = hasNativeMapRoute ? selectedGameType : "";
                 cfg.testGameDataDir = g_serverWorkDir;
                 cfg.mapDir = g_serverWorkDir;
                 cfg.logDir = g_serverWorkDir;
-                cfg.testScriptDir = "";                // no Lua scripts in standalone mode
+
+                // Load the checked-in Jail Break module only when its matching
+                // local game route is selected. Other IDs have no checked-in
+                // per-game script directory in this resource tree, so keep them
+                // script-disabled instead of loading an unrelated game module.
+                cfg.scriptDir = selectedGameType == "g1014"
+                        ? joinWorkPath(g_serverWorkDir, "Script/g1001_g1030/JailBreak/src")
+                        : "";
+                cfg.commonScriptDir = selectedGameType == "g1014"
+                        ? joinWorkPath(g_serverWorkDir, "Script/Common/base")
+                        : "";
+                cfg.testScriptDir = "";
                 cfg.testScriptCommonDir = "";
+                // The Android process still advertises a single local player.
+                // Remote multiplayer needs a separately deployed native RakNet server.
                 cfg.maxPlayers = 1;
-                cfg.mapID = "";
+                cfg.mapID = hasNativeMapRoute ? selectedGameType : "";
                 cfg.userConfig = "users.json";
                 cfg.propAddr = "http://127.0.0.1:1";   // stub: connection refused
                 cfg.rankAddr = "http://127.0.0.1:1";
@@ -141,7 +170,25 @@ void serverThreadMain()
 
                 server = new Server();
                 server->init(cfg);
+                // If Android requested stop while the server was initializing,
+                // clean up here instead of opening a socket after the screen returned
+                // to the menu.
+                if (g_serverStopRequested.load())
+                {
+                        LOGI("Stop requested during server initialization; aborting startup");
+                        server->unInit();
+                        delete server;
+                        server = nullptr;
+                        std::lock_guard<std::mutex> lk(g_stateMutex);
+                        g_serverInstance = nullptr;
+                        g_serverState = ServerState::IDLE;
+                        return;
+                }
                 server->start();
+                if (g_serverStopRequested.load())
+                {
+                        server->setStopEvent();
+                }
                 // start() has bound the RakNet socket — mark RUNNING so the Java
                 // readiness poll (ServerService.isRunning()) unblocks and the client
                 // connects only now. This removes the old blind-500ms-sleep race
@@ -198,7 +245,7 @@ extern "C" {
 // logged no-op (prevents the double-`new Server()` crash).
 JNIEXPORT void JNICALL
 Java_com_sandboxol_blockmango_ServerService_nativeServerStart(
-                JNIEnv* env, jclass, jint port, jstring workDir, jlong seed)
+                JNIEnv* env, jclass, jint port, jstring workDir, jlong seed, jstring gameType)
 {
         {
                 std::lock_guard<std::mutex> lk(g_stateMutex);
@@ -209,12 +256,18 @@ Java_com_sandboxol_blockmango_ServerService_nativeServerStart(
                         return;
                 }
                 g_serverState = ServerState::STARTING;
+                g_serverStopRequested.store(false);
         }
 
         g_serverPort = port ? port : 19130;
-        const char* wd = env->GetStringUTFChars(workDir, nullptr);
+        const char* wd = workDir ? env->GetStringUTFChars(workDir, nullptr) : nullptr;
         g_serverWorkDir = wd ? wd : "/data/data/com.sandboxol.blockmango/files";
-        env->ReleaseStringUTFChars(workDir, wd);
+        if (wd && workDir) env->ReleaseStringUTFChars(workDir, wd);
+
+        const char* gt = gameType ? env->GetStringUTFChars(gameType, nullptr) : nullptr;
+        g_serverGameType = (gt && gt[0] != '\0') ? gt : "g_local";
+        if (gt && gameType) env->ReleaseStringUTFChars(gameType, gt);
+        LOGI("Native server route selected: %s", g_serverGameType.c_str());
 
         // Stash the seed for the server thread. 0 → use default test seed
         // inside ServerWorld (preserves the old behaviour for callers that
@@ -246,9 +299,15 @@ Java_com_sandboxol_blockmango_ServerService_nativeServerStop(JNIEnv*, jclass)
         Server* target = nullptr;
         {
                 std::lock_guard<std::mutex> lk(g_stateMutex);
+                if (g_serverState == ServerState::IDLE)
+                {
+                        LOGI("nativeServerStop: server is already idle");
+                        return;
+                }
+                g_serverStopRequested.store(true);
                 if (g_serverState != ServerState::RUNNING)
                 {
-                        LOGW("nativeServerStop: server not running (state=%d) — ignoring", (int)g_serverState);
+                        LOGI("nativeServerStop: stop recorded while startup/shutdown is in progress (state=%d)", (int)g_serverState);
                         return;
                 }
                 target = g_serverInstance;
@@ -267,6 +326,13 @@ Java_com_sandboxol_blockmango_ServerService_nativeServerIsRunning(JNIEnv*, jclas
 {
         std::lock_guard<std::mutex> lk(g_stateMutex);
         return (g_serverState == ServerState::RUNNING) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_sandboxol_blockmango_ServerService_nativeServerIsIdle(JNIEnv*, jclass)
+{
+        std::lock_guard<std::mutex> lk(g_stateMutex);
+        return (g_serverState == ServerState::IDLE) ? JNI_TRUE : JNI_FALSE;
 }
 
 } // extern "C"

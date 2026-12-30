@@ -1,7 +1,7 @@
-# The ARMv7 is significanly faster due to the use of the hardware FPU
-APP_ABI := armeabi-v7a
-#armeabi armeabi-v7a x86
-#APP_ABI := arm64-v8a armeabi-v7a
+# Default to ARM64 for modern Android phones. CI may override APP_ABI explicitly.
+APP_ABI := arm64-v8a
+# Supported alternatives: armeabi-v7a, x86
+
 APP_PLATFORM := android-15
 APP_STL := gnustl_shared
 #APP_STL := gnustl_static

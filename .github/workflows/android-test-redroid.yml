@@ -29,7 +29,9 @@
 name: Redroid APK Test (arm64)
 
 on:
-  push:
+  workflow_run:
+    workflows: ["Android Build (Manual)"]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -44,9 +46,11 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   redroid-test:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     name: Install + launch APK on Redroid (arm64 Android 12)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
@@ -68,23 +72,40 @@ jobs:
       # Get the APK: newest non-expired "blockman-go-apk" artifact from
       # any successful run of the manual build workflow.
       # ----------------------------------------------------------------
-      - name: Download latest APK artifact
+      - name: Select successful Android build
+        id: apk-build
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          BUILD_RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           set -euo pipefail
-          ART_ID=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=blockman-go-apk&per_page=20" \
-                     --jq '.artifacts[] | select(.expired == false) | .id' | head -1 || true)
-          if [ -z "${ART_ID:-}" ]; then
-            echo "::error::No 'blockman-go-apk' artifact found. Run the 'Android Build (Manual)' workflow first (armeabi-v7a)."
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            RUN_ID="$BUILD_RUN_ID"
+          else
+            RUN_ID=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/android-build.yml/runs?status=success&branch=main&per_page=20" --jq '.workflow_runs[0].id // empty')
+          fi
+          if [ -z "${RUN_ID:-}" ]; then
+            echo "::error::No successful Android build run is available."
             exit 1
           fi
-          echo "Using artifact id: $ART_ID"
-          gh api "/repos/${GITHUB_REPOSITORY}/actions/artifacts/${ART_ID}/zip" > apk.zip
-          mkdir -p apk && unzip -oq apk.zip -d apk
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "Using successful Android build run: $RUN_ID"
+
+      - name: Download APK artifact from successful build
+        uses: actions/download-artifact@v4
+        with:
+          name: blockman-go-apk
+          run-id: ${{ steps.apk-build.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: apk
+
+      - name: Locate APK
+        run: |
+          set -euo pipefail
           APK=$(find apk -name '*.apk' -type f | head -1)
           if [ -z "$APK" ]; then
-            echo "::error::Artifact contained no .apk"
+            echo "::error::Downloaded artifact contains no .apk"
             find apk -type f | head -20
             exit 1
           fi
@@ -210,6 +231,10 @@ jobs:
         run: |
           set -uo pipefail
           mkdir -p shots
+          if ! command -v adb >/dev/null 2>&1; then
+            echo "ADB unavailable; Android setup failed before logs could be collected." > shots/collection-note.txt
+            exit 0
+          fi
           adb -s "$SER" logcat -d > shots/logcat-full.txt 2>/dev/null || true
           adb -s "$SER" logcat -d -b crash > shots/logcat-crash.txt 2>/dev/null || true
           # Full tombstones: logcat only prints a truncated backtrace (1 frame
@@ -225,7 +250,7 @@ jobs:
           grep -Ein "sandboxol|blockman|Echoes|ServerJni|GameServer|RakNet|Lord|Fatal|SIGSEGV|SIGABRT|tombstone|AndroidRuntime|backtrace|ANR in" \
             shots/logcat-full.txt > shots/app-log.txt 2>/dev/null || true
           wc -l shots/logcat-full.txt shots/app-log.txt || true
-          cat shots/process_log.txt || true
+          cat shots/process_log.txt 2>/dev/null || true
 
       - name: Verdict
         run: |

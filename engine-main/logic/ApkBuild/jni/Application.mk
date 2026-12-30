@@ -1,7 +1,7 @@
-# The ARMv7 is significanly faster due to the use of the hardware FPU
+# Default Android native ABI: 64-bit ARM (modern Android phones).
 APP_MODULES := Logic
-APP_ABI := armeabi-v7a
-#armeabi-v7a x86
+APP_ABI := arm64-v8a
+# Other ABIs can be selected explicitly by the build workflow.
 APP_PLATFORM := android-15
 APP_STL := gnustl_static
 

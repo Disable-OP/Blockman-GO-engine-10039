@@ -512,16 +512,21 @@ void RenderGlobal::markRenderersForNewPosition(const BlockPos& pos)
 
 void RenderGlobal::setupTerrain(float rdt)
 {
+	applyPendingBlockUpdates();
 	m_lightCalFrame = 1;
 	frameIndex++;
 	renderersBeingRendered = 0;
 	renderersRasterCullCnt = 0;
 	m_mainCamera = SceneManager::Instance()->getMainCamera();
 
-	// rasterizer
+	// Software rasterization is currently used only by the optional debug
+	// overlays. Runtime occlusion culling is intentionally disabled because it
+	// can falsely hide visible chunks on mobile.
+#if defined(SHOW_RASTERIZER_RENDER) || defined(SHOW_RASTERIZER_MAP)
 	m_rasterizer->ClearBuffer();
 	m_rasterizer->SetViewProject(m_mainCamera->getViewProjMatrix());
 	m_rasterizer->SetNearFar(m_mainCamera->getNearClip(), m_mainCamera->getFarClip());
+#endif
 
 	markRenderersForNewPositionIfUpdated();
 	EntityLivingBase* viewer = bm->renderViewEntity;
@@ -565,22 +570,22 @@ void RenderGlobal::setupTerrain(float rdt)
 		sectionRenderersToRender.push_back(pSectionRender);
 		SetVisibility* pSetVisibility = pSectionRender->getSectionVisibility();
 		
+#if defined(SHOW_RASTERIZER_RENDER) || defined(SHOW_RASTERIZER_MAP)
 		if (info.m_counter <= 3)
 		{
 			m_rasterizer->PerformRaterization(pSectionRender->blockPos / 16);
 
 #ifdef SHOW_RASTERIZER_RENDER
 			RasterizerRenderable* showRaster = pSectionRender->getRasterRenderable();
-			if(showRaster)
+			if (showRaster)
 				TessManager::Instance()->addRasterizerRenderable(showRaster);
 #endif
 		}
+#endif
 
-		if (!pSetVisibility)
-		{
-			pSetVisibility = SetVisibility::s_Empty;
-		}
-
+		// Missing visibility data is not proof that a section is occluded.
+		// Fail open while chunk/visibility data is streaming so terrain BFS can
+		// still reach and render neighbouring sections.
 		for (int i = 0; i < 6; ++i)
 		{
 			Facing* facingIter = Facing::VALUES[i];
@@ -590,18 +595,14 @@ void RenderGlobal::setupTerrain(float rdt)
 
 			Vector3i sectionID = pDetectSection->blockPos / 16;
 			if ((!info.hasDirection(facingIter->getOpposite())) &&
-				(facing == NULL || (pSetVisibility->getVisibility(facing->getOpposite(), facingIter))) &&
+				(facing == NULL || pSetVisibility == nullptr || pSetVisibility->getVisibility(facing->getOpposite(), facingIter)) &&
 				pDetectSection != NULL && pDetectSection->setFrameIndex(frameIndex) &&
 				m_mainCamera->getFrustum().intersect(pDetectSection->rendererBoundingBox))
 			{
-				if (info.m_counter > 1)
-				{
-					if (!m_rasterizer->TestAABBVisible(sectionID))
-					{
-						renderersRasterCullCnt++;
-						continue;
-					}
-				}
+				// Conservative chunk visibility: the software rasterizer can produce
+				// false occlusion results on mobile, hiding otherwise visible sections.
+				// Keep frustum + section-visibility checks, but do not drop chunks solely
+				// because the rasterizer reports them as occluded.
 
 				LocalRenderInfo detect(pDetectSection, facingIter, info.m_counter + 1);
 				detect.setDirection(info.m_setFacing, facingIter);
@@ -640,6 +641,7 @@ void RenderGlobal::setupTerrain(float rdt)
 
 void RenderGlobal::updateChunks()
 {
+	applyPendingBlockUpdates();
 	theWorld->getChunkService()->cancelAsyncGets();
 	for (SectionRenderList::iterator it = sectionRenderersToUpdate.begin(); it != sectionRenderersToUpdate.end(); ++it)
 	{
@@ -672,6 +674,29 @@ void RenderGlobal::markBlocksForUpdate(const BlockPos& imin, const BlockPos& ima
 }
 
 void RenderGlobal::markBlocksForUpdate(int minX, int minY, int minZ, int maxX, int maxY, int maxZ)
+{
+	// Chunk packets can arrive on the network thread. Never mutate the
+	// renderer list/SectionRenderer flags from that thread: queue the dirty
+	// range and apply it on the GL/render thread in setupTerrain/updateChunks.
+	std::lock_guard<std::mutex> lock(pendingRenderUpdatesMutex);
+	pendingRenderUpdates.push_back({ minX, minY, minZ, maxX, maxY, maxZ });
+}
+
+void RenderGlobal::applyPendingBlockUpdates()
+{
+	std::vector<PendingRenderUpdate> pending;
+	{
+		std::lock_guard<std::mutex> lock(pendingRenderUpdatesMutex);
+		pending.swap(pendingRenderUpdates);
+	}
+	for (const auto& range : pending)
+	{
+		markBlocksForUpdateNow(range.minX, range.minY, range.minZ,
+			range.maxX, range.maxY, range.maxZ);
+	}
+}
+
+void RenderGlobal::markBlocksForUpdateNow(int minX, int minY, int minZ, int maxX, int maxY, int maxZ)
 {
 	if(!sectionRenderer)
     {

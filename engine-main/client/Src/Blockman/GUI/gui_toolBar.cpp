@@ -236,7 +236,7 @@ namespace BLOCKMAN
 				getWindow("ToolBar-Currency-Money-Value")->SetText(StringUtil::ToString(wallet->getCurrency()).c_str());
 				getWindow<GUIStaticImage>("ToolBar-Currency-Money-Icon")->SetImage(UICommon::getCurrencyIcon().c_str());
 				getWindow("ToolBar-Currency-Diamond")->SetVisible(wallet->getDiamonds() >= 0);
-				getWindow("ToolBar-Currency-Diamond-Value")->SetText(StringUtil::ToString(wallet->getDiamonds()).c_str());
+				getWindow("ToolBar-Currency-Diamond-Value")->SetText(("GCube: " + StringUtil::ToString(wallet->getDiamonds())).c_str());
 			}
 			else
 			{

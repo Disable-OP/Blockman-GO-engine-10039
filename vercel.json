@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/charmingtown/api/v1/inner/:path*",
+      "destination": "/api/inner?path=:path*"
+    }
+  ]
+}

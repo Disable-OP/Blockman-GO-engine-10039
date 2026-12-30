@@ -14,6 +14,9 @@ date:		2016-12-5
 #include "World/IWorldEventListener.h"
 #include "BM_Container_def.h"
 
+#include <mutex>
+#include <vector>
+
 using namespace LORD;
 
 namespace BLOCKMAN
@@ -125,6 +128,8 @@ public:
 	/** Marks the blocks in the given range for update */
 	void markBlocksForUpdate(int minX, int minY, int minZ, int maxX, int maxY, int maxZ);
 	void markBlocksForUpdate(const BlockPos& imin, const BlockPos& imax);
+	void applyPendingBlockUpdates();
+	void markBlocksForUpdateNow(int minX, int minY, int minZ, int maxX, int maxY, int maxZ);
 
 	void renderDebugRaster();
 	/** Renders the sky with the partial tick time. Args: partialTickTime */
@@ -214,6 +219,9 @@ protected:
 	int sectionRendererLen = 0;
 	SectionRenderList sectionRenderersToUpdate;
 	SectionRenderList sectionRenderersToRender;
+	struct PendingRenderUpdate { int minX, minY, minZ, maxX, maxY, maxZ; };
+	std::mutex pendingRenderUpdatesMutex;
+	std::vector<PendingRenderUpdate> pendingRenderUpdates;
 	LineRenderable* m_selectFrame = nullptr;
 	LineRenderable* m_visual_collisions = nullptr;
 	LineRenderList  m_visualHelps;

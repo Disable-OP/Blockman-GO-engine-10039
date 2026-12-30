@@ -195,7 +195,7 @@ int TessMeshCollection::getBlockId(const BlockPos& pos)
 	BlockPos offset = pos - startPos + BlockPos(2,2,2);
 	LordAssert(offset.x >= 0 && offset.x < 20);
 	LordAssert(offset.y >= 0 && offset.y < 20);
-	LordAssert(offset.y >= 0 && offset.y < 20);
+	LordAssert(offset.z >= 0 && offset.z < 20);
 	
 	return blocks[offset.y][offset.x][offset.z] & 0xFFFF;
 }
@@ -205,12 +205,12 @@ int TessMeshCollection::getBlockIDAndMeta(const BlockPos& pos)
 	BlockPos offset = pos - startPos + BlockPos(2,2,2);
 	LordAssert(offset.x >= 0 && offset.x < 20);
 	LordAssert(offset.y >= 0 && offset.y < 20);
-	LordAssert(offset.y >= 0 && offset.y < 20);
+	LordAssert(offset.z >= 0 && offset.z < 20);
 
 	ui32 data = blocks[offset.y][offset.x][offset.z];
 	ui32 id = data & 0xFFFF;
 	ui32 meta = (data >> 16) & 0xFF;
-	return (id << 16) | meta;;
+	return (id << 16) | meta;
 }
 
 float TessMeshCollection::getBrightness(const BlockPos& pos, int minBrightness)
@@ -298,7 +298,7 @@ int TessMeshCollection::getBlockMeta(const BlockPos& pos)
 	BlockPos offset = pos - startPos + BlockPos(2,2,2);
 	LordAssert(offset.x >= 0 && offset.x < 20);
 	LordAssert(offset.y >= 0 && offset.y < 20);
-	LordAssert(offset.y >= 0 && offset.y < 20);
+	LordAssert(offset.z >= 0 && offset.z < 20);
 
 	return (blocks[offset.y][offset.x][offset.z] >> 16) & 0xFF;
 }

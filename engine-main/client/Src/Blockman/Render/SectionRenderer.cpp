@@ -102,8 +102,8 @@ void SectionRenderer::checkRebuild()
 			// when the player teleport in world.
 			if (pChunk->m_posX != m_chunkPos.x || pChunk->m_posZ != m_chunkPos.y)
 			{
-				LordLogError("Error in SectionRenderer::checkRebuild the cacehd chunk has woring position! expect pos [%d, %d], reality pos[%d, %d]",
-					m_chunkPos.x, m_chunkPos.y, pChunk->m_posX, pChunk->m_posZ);
+				LordLogError("Error in SectionRenderer::checkRebuild cached chunk position changed; invalidating section cache.");
+				markDirty();
 				return;
 			}
 
@@ -116,7 +116,8 @@ void SectionRenderer::checkRebuild()
 		}
 		else
 		{
-			LordLogError("Error in SectionRenderer::checkRebuild the cacehd chunk is gone away! chunk pos [%d, %d]", m_chunkPos.x, m_chunkPos.y);
+			LordLogError("Error in SectionRenderer::checkRebuild cached chunk is no longer available; invalidating section cache.");
+			markDirty();
 		}
 	}
 }
@@ -198,11 +199,42 @@ bool SectionRenderer::updateRenderer()
 
 		if (test.isEmpty)
 		{
+			// An empty section must replace its previous mesh, not leave stale
+			// geometry or tile entities visible after blocks were removed.
+			for (auto it : m_entities_section)
+				m_entities_world.erase(it);
+			m_entities_section.clear();
+
+			releaseRenderalbes();
+			for (TessRenderableLst::iterator it = logic_tessLst.begin(); it != logic_tessLst.end(); ++it)
+				TessManager::Instance()->destroyTessRenderable(*it);
+			logic_tessLst.clear();
+
+			renderBlockCnt = 0;
+			bytesDrawn = 0;
+			if (m_rasterizerMesh)
+				m_rasterizerMesh->clean();
+			needsUpdate = false;
+			isInitialized = true;
 			nResult = true;
 			break;
 		}
 
+		// reSetSection can return false while neighbour visibility data is
+		// still being prepared. Do not build from partially initialized data.
+		if (!retReSet)
+			break;
+
 		ChunkPtr pChunk = worldObj->getChunkFromBlockCoords(blockPos.x, blockPos.z);
+		if (!pChunk)
+		{
+			// Chunk service may unload/reload a chunk between the readiness test
+			// and this lookup. Retry on the next update instead of dereferencing null.
+			m_chunkPos = Vector2i::INVALID;
+			m_visibilityCache = NULL;
+			needsUpdate = true;
+			break;
+		}
 		if (!pChunk->m_isPrepared || pChunk->gapLightingUpdated() || pChunk->needRebuildAll())
 		{
 			Blockman::Instance()->m_lightTransferTrhead->addTask(pChunk);
@@ -423,16 +455,26 @@ bool SectionRenderer::updateSkyLight()
 
 SetVisibility* SectionRenderer::getSectionVisibility()
 {
-	if (m_visibilityCache)
-		return m_visibilityCache;
-
+	// Resolve the current chunk before returning a cached raw pointer: the
+	// chunk may have been unloaded/replaced since the previous frame.
 	if (!worldObj->chunkExists(blockPos.x >> 4, blockPos.z >> 4))
 	{
-		return m_visibilityCache;
+		m_chunkPos = Vector2i::INVALID;
+		m_visibilityCache = nullptr;
+		return nullptr;
 	}
+
 	auto pChunk = std::static_pointer_cast<ChunkClient>(worldObj->getChunkFromChunkCoords(blockPos.x >> 4, blockPos.z >> 4));
-	//if (pChunk && pChunk->m_posX == m_chunkPos.x && pChunk->m_posZ == m_chunkPos.y)
-	if (pChunk && (pChunk->m_posX != m_chunkPos.x || pChunk->m_posZ != m_chunkPos.y))
+	if (!pChunk)
+	{
+		m_chunkPos = Vector2i::INVALID;
+		m_visibilityCache = nullptr;
+		return nullptr;
+	}
+
+	// Refresh when the backing chunk changes, and retry if visibility data was
+	// not ready on the previous frame (a null cache must not become permanent).
+	if (pChunk->m_posX != m_chunkPos.x || pChunk->m_posZ != m_chunkPos.y || !m_visibilityCache)
 	{
 		m_chunkPos = Vector2i(pChunk->m_posX, pChunk->m_posZ);
 		m_visibilityCache = pChunk->getSetVisibility(blockPos.y >> 4);

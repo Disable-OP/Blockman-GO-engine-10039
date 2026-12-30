@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "source": "user-supplied nested archives",
+  "status": "staged-format-identified-runtime-unverified",
+  "families": [
+    {
+      "id": "bedwars",
+      "title": "BedWars",
+      "lobby": "g1046",
+      "modes": [
+        {
+          "id": "g1046",
+          "title": "Lobby",
+          "package": "g1046 Bed Wars (Lobby).zip"
+        },
+        {
+          "id": "g1061",
+          "title": "Single",
+          "package": "g1061 Bed Wars (Single mode).zip"
+        },
+        {
+          "id": "g1062",
+          "title": "Two Player",
+          "package": "g1062 Bed Wars(Two player mode).zip"
+        },
+        {
+          "id": "g1063",
+          "title": "4v4v4v4",
+          "package": "g1063 Bed Wars (4v4v4v4).zip"
+        },
+        {
+          "id": "g1065",
+          "title": "10v10",
+          "package": "g1065 BedWar 10V10.zip"
+        }
+      ]
+    },
+    {
+      "id": "skyblock",
+      "title": "SkyBlock",
+      "modes": [
+        {
+          "id": "g1048",
+          "title": "SkyBlock Island",
+          "package": "g1048 Sky Block.zip"
+        },
+        {
+          "id": "g1049",
+          "title": "Mining Area",
+          "package": "g1049 SkyBlockMiningArea.zip",
+          "relatedTo": "g1048"
+        }
+      ]
+    },
+    {
+      "id": "jailbreak",
+      "title": "Jail Break",
+      "modes": [
+        {
+          "id": "g1014",
+          "title": "Jail Break",
+          "package": "g1014 Jail Break.zip"
+        }
+      ]
+    }
+  ],
+  "runtimeNotes": [
+    "Game IDs are routed to the native client but game-specific server rules/maps are not yet verified.",
+    "Local authentication is device-only; official online login and matchmaking are not connected.",
+    "Do not label any mode playable until the matching package is imported and runtime-tested."
+  ]
+}

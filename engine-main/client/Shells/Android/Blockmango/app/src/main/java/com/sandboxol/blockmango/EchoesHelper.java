@@ -53,6 +53,7 @@ public class EchoesHelper {
     private static boolean sInited = false;
 
     public static void init(final Activity activity) {
+        StartupTrace.mark("EchoesHelper-init-enter");
         if (!sInited) {
             final ApplicationInfo applicationInfo = activity.getApplicationInfo();
 
@@ -90,14 +91,18 @@ public class EchoesHelper {
             EchoesHelper.sEchoesSound = new EchoesSound(activity);
             //EchoesHelper.sAssetManager = activity.getAssets();
             // this native method must be called first
+            StartupTrace.mark("before-nativeSetContext");
             EchoesHelper.nativeSetContext((Object) activity);
+            StartupTrace.mark("after-nativeSetContext-before-nativeSetApkPath");
             EchoesHelper.nativeSetApkPath(applicationInfo.sourceDir);
+            StartupTrace.mark("after-nativeSetApkPath");
 
             //Cocos2dxBitmap.setContext(activity);
             //Cocos2dxETCLoader.setContext(activity);
             sActivity = activity;
 
             sInited = true;
+            StartupTrace.mark("EchoesHelper-init-complete");
         }
     }
 

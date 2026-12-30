@@ -46,8 +46,83 @@ public class EchoesGLSurfaceView extends GLSurfaceView implements EnterMiniGameT
     // Set to false to restore the original matchmaking-based flow (which
     // requires the external sandboxol dispatch + auth services).
     // -------------------------------------------------------------------------
+    // This project is intentionally standalone: the phone runs the client AND server.
+    // Keep local mode enabled so startup never falls back to external matchmaking.
     private static final boolean LOCAL_MODE = true;
+
+    // Selected catalog route. The client receives the selected game type, but
+    // the current standalone server still runs its generic local world until
+    // game-specific server rules/maps are implemented and verified.
+    private static volatile String selectedLocalGameType = "g_local";
+    private static volatile String selectedLocalMapId = "local";
+    private static volatile String selectedLocalMapUrl = "";
+    private static volatile String selectedLocalPlayerName = "Player";
+    private static volatile boolean selectedRemoteMode = false;
+    private static volatile String selectedRemoteAddress = "";
+    private static volatile String selectedRemoteToken = "";
+    private static volatile long selectedRemoteUserId = 1L;
+
+    public static void setSelectedLocalGame(String gameType, String mapId) {
+        setSelectedLocalGame(gameType, mapId, "", "Player");
+    }
+
+    public static void setSelectedLocalGame(String gameType, String mapId, String mapUrl, String playerName) {
+        selectedRemoteMode = false;
+        selectedRemoteAddress = "";
+        selectedRemoteToken = "";
+        selectedRemoteUserId = 1L;
+        if (gameType == null || !gameType.matches("g[0-9]{3,5}")) {
+            selectedLocalGameType = "g_local";
+            selectedLocalMapId = "local";
+            selectedLocalMapUrl = "";
+            selectedLocalPlayerName = normalizePlayerName(playerName);
+            return;
+        }
+
+        selectedLocalGameType = gameType;
+        selectedLocalMapId = (mapId != null && mapId.matches("g[0-9]{3,5}")) ? mapId : gameType;
+        String candidate = mapUrl == null ? "" : mapUrl.trim();
+        selectedLocalMapUrl = candidate.length() > 0 && MapUrlStore.validate(candidate) == null ? candidate : "";
+        selectedLocalPlayerName = normalizePlayerName(playerName);
+        Log.i("EchoesGLSurfaceView", "Selected local route game=" + selectedLocalGameType
+                + " map=" + selectedLocalMapId + " mapUrlConfigured=" + (selectedLocalMapUrl.length() > 0));
+    }
+
+    /**
+     * Configures a remote native RakNet route returned by the authenticated
+     * multiplayer lobby. The room API does not proxy gameplay packets; host:port
+     * must point directly to a deployed native server that speaks this protocol.
+     */
+    public static boolean setSelectedRemoteGame(String gameType, String mapId, String mapUrl,
+                                                String playerName, String host, int port,
+                                                String bearerToken, long numericUserId) {
+        if (host == null || !host.trim().matches("[A-Za-z0-9.-]{1,253}")
+                || port < 1 || port > 65535
+                || bearerToken == null || bearerToken.length() == 0) {
+            Log.e("EchoesGLSurfaceView", "Rejected invalid remote server route.");
+            return false;
+        }
+        setSelectedLocalGame(gameType, mapId, mapUrl, playerName);
+        selectedRemoteAddress = host.trim() + ":" + port;
+        selectedRemoteToken = bearerToken;
+        selectedRemoteUserId = numericUserId > 0L ? numericUserId : 1L;
+        selectedRemoteMode = true;
+        Log.i("EchoesGLSurfaceView", "Selected remote native route " + selectedRemoteAddress
+                + " for " + selectedLocalGameType);
+        return true;
+    }
+
+    private static String normalizePlayerName(String value) {
+        if (value == null) return "Player";
+        String trimmed = value.trim();
+        if (trimmed.length() == 0) return "Player";
+        return trimmed.length() > 24 ? trimmed.substring(0, 24) : trimmed;
+    }
     private static final int LOCAL_SERVER_PORT = 19130;
+    // Fail-fast placeholder for native InnerAPI calls in standalone mode.
+    // The local game server is UDP/RakNet; it does not implement this HTTP API.
+    // Keep requests off the legacy production backend until a compatible local API exists.
+    private static final String LOCAL_API_STUB_URL = "http://127.0.0.1:1";
 
     // How long to wait for the in-process server to finish booting (engine
     // init + block registry + spawn chunk worldgen) before connecting anyway
@@ -356,6 +431,26 @@ public class EchoesGLSurfaceView extends GLSurfaceView implements EnterMiniGameT
         this.width = nWidth;
         this.height = nHeight;
 
+        if (selectedRemoteMode && selectedRemoteAddress.length() > 0) {
+            // Authenticated lobby metadata supplies the native UDP endpoint.
+            // Gameplay packets go directly from this device to the VPS; Vercel
+            // only hosts account/room HTTP endpoints and is not the UDP transport.
+            Dispatch remoteDispatch = new Dispatch();
+            remoteDispatch.gAddr = selectedRemoteAddress;
+            remoteDispatch.name = selectedLocalPlayerName;
+            remoteDispatch.userId = selectedRemoteUserId;
+            remoteDispatch.signature = selectedRemoteToken;
+            remoteDispatch.timestamp = System.currentTimeMillis() / 1000L;
+            remoteDispatch.gameType = selectedLocalGameType;
+            remoteDispatch.mapName = selectedLocalMapId;
+            remoteDispatch.mapId = selectedLocalMapId;
+            remoteDispatch.mapUrl = selectedLocalMapUrl;
+            Log.i("EchoesGLSurfaceView", "Connecting to configured remote native server: "
+                    + selectedRemoteAddress + " game=" + selectedLocalGameType);
+            onEnterMiniGame(1, remoteDispatch);
+            return;
+        }
+
         if (LOCAL_MODE) {
             // ---- Standalone local mode (no PC, no external tools) ----
             // Instead of calling the matchmaking HTTP services, we:
@@ -387,41 +482,101 @@ public class EchoesGLSurfaceView extends GLSurfaceView implements EnterMiniGameT
                 + " seed=" + worldSeed);
 
             final String workDir = strRootPath;
+            final String nativeMapRoot = mapPath;
             final int serverPort = LOCAL_SERVER_PORT;
-            ServerService.startInProcess(serverPort, workDir, worldSeed);
+            final String selectedMapUrl = selectedLocalMapUrl;
+            final String selectedGameTypeForServer = selectedMapUrl.length() > 0
+                    ? selectedLocalGameType : "g_local";
 
-            // Poll server readiness on a dedicated background thread (never
-            // blocks the UI or GL thread). Timeout after LOCAL_SERVER_TIMEOUT_MS.
+            // Map files have to be ready before Server::init chooses its mapDir.
+            // Downloading only after the client connects would leave the server
+            // generating a generic world while the client displays map resources.
             new Thread(new Runnable() {
                 @Override
                 public void run() {
+                    if (selectedMapUrl.length() > 0) {
+                        try {
+                            NativeMapPreloader.Result prepared = NativeMapPreloader.prepareAndStage(
+                                    nativeMapRoot, workDir, selectedLocalGameType, selectedMapUrl);
+                            android.util.Log.i("EchoesGLSurfaceView", prepared.describeChunkSource());
+                            if (!prepared.hasAnvilRegionData()) {
+                                throw new java.io.IOException(prepared.describeChunkSource()
+                                        + " The local server uses Anvil region storage, so this archive cannot be used as its static world without conversion.");
+                            }
+                        } catch (Exception error) {
+                            android.util.Log.e("EchoesGLSurfaceView", "Native map preparation failed", error);
+                            final String message = error.getMessage() == null
+                                    ? "Could not prepare the selected map archive." : error.getMessage();
+                            final android.content.Context context = getContext();
+                            if (context instanceof EchoesActivity) {
+                                ((EchoesActivity) context).onLocalMapStartupFailed(message);
+                            } else {
+                                post(new Runnable() {
+                                    @Override public void run() {
+                                        android.widget.Toast.makeText(getContext(), message,
+                                                android.widget.Toast.LENGTH_LONG).show();
+                                    }
+                                });
+                            }
+                            return;
+                        }
+                    }
+
+                    if (!ServerService.startInProcess(serverPort, workDir, worldSeed, selectedGameTypeForServer)) {
+                        final android.content.Context context = getContext();
+                        if (context instanceof EchoesActivity) {
+                            ((EchoesActivity) context).onLocalMapStartupFailed("The native server could not be started.");
+                        }
+                        return;
+                    }
+
+                    // Poll readiness on a dedicated background thread. We only
+                    // connect if the authoritative server is actually RUNNING.
                     long deadline = System.currentTimeMillis() + LOCAL_SERVER_TIMEOUT_MS;
                     boolean ready = false;
                     while (System.currentTimeMillis() < deadline) {
-                        if (ServerService.isRunning()) { ready = true; break; }
-                        try { Thread.sleep(100); } catch (InterruptedException e) { return; }
+                        if (ServerService.isRunning()) {
+                            ready = true;
+                            break;
+                        }
+                        if (ServerService.nativeServerIsIdle()) {
+                            break;
+                        }
+                        try {
+                            Thread.sleep(100);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            return;
+                        }
                     }
                     if (!ready) {
                         android.util.Log.e("EchoesGLSurfaceView",
-                            "LOCAL_MODE: server failed to become ready within "
-                            + LOCAL_SERVER_TIMEOUT_MS + "ms — connecting anyway (client will retry)");
-                    } else {
-                        android.util.Log.i("EchoesGLSurfaceView", "LOCAL_MODE: server ready, entering game");
+                                "LOCAL_MODE: native server did not reach RUNNING; not connecting to an absent server");
+                        final android.content.Context context = getContext();
+                        if (context instanceof EchoesActivity) {
+                            ((EchoesActivity) context).onLocalMapStartupFailed(
+                                    "The native server failed to initialize within " + LOCAL_SERVER_TIMEOUT_MS + " ms.");
+                        }
+                        return;
                     }
 
+                    android.util.Log.i("EchoesGLSurfaceView",
+                            "LOCAL_MODE: authoritative server ready, entering " + selectedLocalGameType);
                     Dispatch localDispatch = new Dispatch();
                     localDispatch.gAddr = "127.0.0.1:" + serverPort;
-                    localDispatch.name = "Player";
+                    localDispatch.name = selectedLocalPlayerName;
                     localDispatch.userId = 1L;
                     localDispatch.signature = "local-token";
                     localDispatch.timestamp = System.currentTimeMillis() / 1000L;
-                    localDispatch.gameType = "g_local";
-                    localDispatch.mapName = "local";
-                    localDispatch.mapId = "local";
-                    localDispatch.mapUrl = "";   // server generates chunks; no map download
+                    localDispatch.gameType = selectedLocalGameType;
+                    localDispatch.mapName = selectedLocalMapId;
+                    localDispatch.mapId = selectedLocalMapId;
+                    // Native MapManager reuses the prevalidated cache and verifies
+                    // checksums before resource loading.
+                    localDispatch.mapUrl = selectedMapUrl;
                     onEnterMiniGame(1, localDispatch);
                 }
-            }, "LocalServerReadyThread").start();
+            }, "LocalMapAndServerBootstrap").start();
         } else {
             // Original path: matchmaking via external HTTP services.
             new EnterMiniGameTask(this).executeOnExecutor(AsyncTask.SERIAL_EXECUTOR);
@@ -430,9 +585,22 @@ public class EchoesGLSurfaceView extends GLSurfaceView implements EnterMiniGameT
 
     public void resetGame() {
         if (LOCAL_MODE) {
-            // Local mode: no need to call the matchmaking service to reset.
-            // Just re-init the game with the same local dispatch.
-            initGame(rootPath, configPath, mapPath, width, height);
+            // Reset must destroy the existing native client before initGame().
+            // CGame::InitGame() is intentionally idempotent while m_bInited is
+            // true, so calling initGame() directly leaves the old world/HUD alive.
+            // Run teardown on the GL thread, then reuse the normal local startup
+            // path (the in-process server remains alive and keeps its world).
+            queueEvent(new Runnable() {
+                @Override
+                public void run() {
+                    Log.i("EchoesGLSurfaceView", "LOCAL_MODE: resetting native client");
+                    if (mEchoesRenderer != null) {
+                        mEchoesRenderer.setInitOK(false);
+                        mEchoesRenderer.handleOnDestroy();
+                    }
+                    initGame(rootPath, configPath, mapPath, width, height);
+                }
+            });
         } else {
             new ResetMiniGameTask(this).executeOnExecutor(AsyncTask.SERIAL_EXECUTOR);
         }
@@ -451,7 +619,10 @@ public class EchoesGLSurfaceView extends GLSurfaceView implements EnterMiniGameT
                     if (!checkOpenGL()){
                         return;
                     }
-                    EchoesGLSurfaceView.this.mEchoesRenderer.handleNativeSetUserInfo(BuildConfig.MINI_GAME_SERVER_URL, UserInfo.newInstance().token, 0);
+                    EchoesGLSurfaceView.this.mEchoesRenderer.handleNativeSetUserInfo(
+                            LOCAL_MODE ? LOCAL_API_STUB_URL : BuildConfig.MINI_GAME_SERVER_URL,
+                            LOCAL_MODE ? "local-token" : UserInfo.newInstance().token,
+                            0);
                     EchoesGLSurfaceView.this.mEchoesRenderer.handleInitGame(
                             getResources().getDisplayMetrics().density,
                             dispatch.name,
@@ -459,7 +630,7 @@ public class EchoesGLSurfaceView extends GLSurfaceView implements EnterMiniGameT
                             dispatch.signature,
                             dispatch.gAddr,
                             dispatch.timestamp,
-                            "zh_CN",
+                            "en_US",
                             dispatch.gameType,
                             dispatch.mapName == null ? "hunger_game_1" : dispatch.mapId,
                             dispatch.mapUrl == null ? "" : dispatch.mapUrl,
@@ -500,7 +671,10 @@ public class EchoesGLSurfaceView extends GLSurfaceView implements EnterMiniGameT
                     msg.what = EchoesHandler.HANDLER_RESET_START;
                     mMainHandler.sendMessage(msg);
                     EchoesGLSurfaceView.this.mEchoesRenderer.handleOnDestroy();
-                    EchoesGLSurfaceView.this.mEchoesRenderer.handleNativeSetUserInfo(BuildConfig.MINI_GAME_SERVER_URL, UserInfo.newInstance().token, 0);
+                    EchoesGLSurfaceView.this.mEchoesRenderer.handleNativeSetUserInfo(
+                            LOCAL_MODE ? LOCAL_API_STUB_URL : BuildConfig.MINI_GAME_SERVER_URL,
+                            LOCAL_MODE ? "local-token" : UserInfo.newInstance().token,
+                            0);
                     EchoesGLSurfaceView.this.mEchoesRenderer.handleInitGame(
                             getResources().getDisplayMetrics().density,
                             dispatch.name,
@@ -508,7 +682,7 @@ public class EchoesGLSurfaceView extends GLSurfaceView implements EnterMiniGameT
                             dispatch.signature,
                             dispatch.gAddr,
                             dispatch.timestamp,
-                            "zh_CN",
+                            "en_US",
                             dispatch.gameType,
                             dispatch.mapName == null ? "hunger_game_1" : dispatch.mapId,
                             dispatch.mapUrl == null ? "" : dispatch.mapUrl,
@@ -551,13 +725,75 @@ public class EchoesGLSurfaceView extends GLSurfaceView implements EnterMiniGameT
         super.onDetachedFromWindow();
     }
 
+    private boolean mNativeExitQueued = false;
+    private boolean mNativeExitFinished = false;
+    private Runnable mPendingExitCompletion;
+
     public void exitGame() {
+        exitGame(null);
+    }
+
+    /**
+     * Teardown the native client on the GL thread and run an optional completion
+     * only after the renderer has been told to destroy the current CGame.
+     * Multiple exit requests share one teardown rather than destroying it twice.
+     */
+    public void exitGame(final Runnable completion) {
+        synchronized (this) {
+            if (completion != null) {
+                if (mNativeExitFinished) {
+                    dispatchExitCompletion(completion);
+                    return;
+                }
+                mPendingExitCompletion = completion;
+            }
+            if (mNativeExitQueued) {
+                return;
+            }
+            mNativeExitQueued = true;
+        }
+
         this.queueEvent(new Runnable() {
             @Override
             public void run() {
-                EchoesGLSurfaceView.this.mEchoesRenderer.handleOnDestroy();
+                try {
+                    EchoesRenderer renderer = EchoesGLSurfaceView.this.mEchoesRenderer;
+                    if (renderer != null) {
+                        renderer.handleOnDestroy();
+                        renderer.setInitOK(false);
+                    }
+                } finally {
+                    Runnable callback;
+                    synchronized (EchoesGLSurfaceView.this) {
+                        mNativeExitFinished = true;
+                        callback = mPendingExitCompletion;
+                        mPendingExitCompletion = null;
+                    }
+                    if (callback != null) {
+                        dispatchExitCompletion(callback);
+                    }
+                }
             }
         });
+    }
+
+    private void dispatchExitCompletion(final Runnable completion) {
+        final Context context = getContext();
+        if (context instanceof Activity) {
+            ((Activity) context).runOnUiThread(completion);
+        } else {
+            post(completion);
+        }
+    }
+
+    /**
+     * Release Java-side rendering references after the native exit callback has
+     * completed. Native teardown is performed by exitGame() before this method.
+     */
+    public void releaseToMainMenu() {
+        cancelTimer();
+        if (mEchoesRenderer != null) mEchoesRenderer.setInitOK(false);
+        if (mEchoesGLSurfaceView == this) mEchoesGLSurfaceView = null;
     }
 
     public void useProp(final String propId) {
