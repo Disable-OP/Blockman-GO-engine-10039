@@ -8,6 +8,7 @@
 #include "RoomManager.h"
 #include "Block/BlockManager.h"
 #include "Block/Block.h"
+#include "Item/Item.h"
 #include "Entity/EntityArrow.h"
 #include "Entity/EntityRankNpc.h"
 #include "Entity/EntityAircraft.h"
@@ -61,6 +62,115 @@ void GameCmdMgr::init() {
 
 bool GameCmdMgr::consumeCmd(std::shared_ptr<ClientPeer>&  clientPeer, const String& msg)
 {
+	// Player-facing local-world commands are intentionally separate from the
+	// legacy developer-only /pangu command namespace.
+	if (StringUtil::StartWith(msg, "/gamemode", false))
+	{
+		StringArray args = StringUtil::Split(msg, " ");
+		if (args.size() != 2 || args[0] != "/gamemode")
+		{
+			return false;
+		}
+
+		const bool creative = args[1] == "creative";
+		const bool survival = args[1] == "survival";
+		if (!creative && !survival)
+		{
+			ServerNetwork::Instance()->getSender()->sendDebugString(
+				clientPeer->getRakssid(),
+				"Usage: /gamemode creative | /gamemode survival");
+			return true;
+		}
+
+		EntityPlayerMP* player = clientPeer->getEntityPlayer();
+		if (!player)
+		{
+			return true;
+		}
+
+		player->capabilities.isCreativeMode = creative;
+		player->capabilities.disableDamage = creative;
+		player->capabilities.allowEdit = true;
+		player->setAllowFlying(creative);
+		player->capabilities.isFlying = creative;
+		if (creative && player->onGround)
+		{
+			player->motion.y = 0.08f;
+		}
+
+		ServerNetwork::Instance()->getSender()->sendDebugString(
+			clientPeer->getRakssid(),
+			creative
+				? "Local world mode: CREATIVE. Flight enabled; use /give <itemId> <count> or /items <page>."
+				: "Local world mode: SURVIVAL. Flight disabled; crafting uses server-side recipes.");
+		return true;
+	}
+
+	if (StringUtil::StartWith(msg, "/give", false))
+	{
+		StringArray args = StringUtil::Split(msg, " ");
+		if (args.size() != 3 || args[0] != "/give")
+		{
+			ServerNetwork::Instance()->getSender()->sendDebugString(
+				clientPeer->getRakssid(), "Usage: /give <itemId> <count>");
+			return true;
+		}
+		const int itemId = StringUtil::ParseInt(args[1], -1);
+		const int count = StringUtil::ParseInt(args[2], 0);
+		if (itemId < 0 || itemId >= Item::MAX_ITEM_COUNT ||
+			Item::itemsList[itemId] == nullptr || count < 1 || count > 2304)
+		{
+			ServerNetwork::Instance()->getSender()->sendDebugString(
+				clientPeer->getRakssid(), "Invalid item ID/count. Use /items <page> to browse registered item IDs.");
+			return true;
+		}
+		if (!clientPeer->getEntityPlayer())
+		{
+			return true;
+		}
+		clientPeer->getEntityPlayer()->addItem(itemId, count, 0, 0);
+		ServerNetwork::Instance()->getSender()->sendDebugString(
+			clientPeer->getRakssid(),
+			StringUtil::Format("Granted itemId=%d count=%d (%s)",
+				itemId, count, Item::itemsList[itemId]->getUnlocalizedName().c_str()));
+		return true;
+	}
+
+	if (StringUtil::StartWith(msg, "/items", false))
+	{
+		StringArray args = StringUtil::Split(msg, " ");
+		if (args.size() > 2 || args[0] != "/items")
+		{
+			return false;
+		}
+		int page = args.size() == 2 ? StringUtil::ParseInt(args[1], 1) : 1;
+		if (page < 1) page = 1;
+
+		const int pageSize = 8;
+		int itemCount = 0;
+		for (int itemId = 0; itemId < Item::MAX_ITEM_COUNT; ++itemId)
+		{
+			if (Item::itemsList[itemId] != nullptr) ++itemCount;
+		}
+		const int pageCount = (itemCount + pageSize - 1) / pageSize;
+		if (page > pageCount) page = pageCount > 0 ? pageCount : 1;
+		const int firstItemIndex = (page - 1) * pageSize;
+		int seen = 0;
+		int emitted = 0;
+		String listing = StringUtil::Format("Registered items %d/%d: ", page, pageCount).c_str();
+		for (int itemId = 0; itemId < Item::MAX_ITEM_COUNT && emitted < pageSize; ++itemId)
+		{
+			Item* item = Item::itemsList[itemId];
+			if (item == nullptr) continue;
+			if (seen++ < firstItemIndex) continue;
+			if (emitted > 0) listing += " | ";
+			listing += StringUtil::Format("%d:%s", itemId, item->getUnlocalizedName().c_str());
+			++emitted;
+		}
+		ServerNetwork::Instance()->getSender()->sendDebugString(clientPeer->getRakssid(), listing);
+		return true;
+	}
+
 	if (!m_useCmd)
 		return false;
 
