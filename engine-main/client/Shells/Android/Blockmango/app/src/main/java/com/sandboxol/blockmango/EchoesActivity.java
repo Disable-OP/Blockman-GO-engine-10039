@@ -81,6 +81,7 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
     private Handler mGcubesHudHandler;
     private Runnable mGcubesHudRefreshRunnable;
     private volatile boolean mGcubesHudActive = false;
+    private volatile String mActiveOnlineRoomId = "";
 
 
     public void toggleHideBar() {
@@ -764,7 +765,7 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
                         }
                         String host = transport.optString("host", "");
                         int port = transport.optInt("port", 0);
-                        if (!startRemoteRoom(gameType, host, port)) {
+                        if (!startRemoteRoom(gameType, host, port, room.optString("id", ""))) {
                             status.setText("Room created, but the native endpoint details were invalid.");
                         }
                     }
@@ -801,7 +802,7 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
                         }
                         String host = transport.optString("host", "");
                         int port = transport.optInt("port", 0);
-                        if (!startRemoteRoom(joinedGameType, host, port)) {
+                        if (!startRemoteRoom(joinedGameType, host, port, roomId)) {
                             status.setText("Joined the room but the native server endpoint could not be selected.");
                         }
                     }
@@ -810,7 +811,7 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
         }, "OnlineRoomJoin").start();
     }
 
-    private boolean startRemoteRoom(String gameType, String host, int port) {
+    private boolean startRemoteRoom(String gameType, String host, int port, String roomId) {
         String mapUrl = MapUrlStore.get(this, gameType);
         boolean selected = EchoesGLSurfaceView.setSelectedRemoteGame(
                 gameType, gameType, mapUrl, mCurrentUsername, host, port,
@@ -819,10 +820,28 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
             android.widget.Toast.makeText(this, "Invalid native server address or online session.", android.widget.Toast.LENGTH_LONG).show();
             return false;
         }
+        mActiveOnlineRoomId = roomId == null ? "" : roomId;
         android.widget.Toast.makeText(this, "Connecting directly to native server " + host + ":" + port
                 + ". A compatible server and map resources must already be deployed.", android.widget.Toast.LENGTH_LONG).show();
         startGameInitialization();
         return true;
+    }
+
+
+    private void leaveActiveOnlineRoom() {
+        final String roomId = mActiveOnlineRoomId;
+        mActiveOnlineRoomId = "";
+        if (roomId == null || !roomId.matches("[a-fA-F0-9]{16}")
+                || !OnlineAccountClient.isConfigured()
+                || !OnlineSessionStore.isOnline(this)) {
+            return;
+        }
+        final String token = OnlineSessionStore.getToken(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                OnlineAccountClient.changeRoom(token, "leave", null, roomId, 8);
+            }
+        }, "OnlineRoomLeave").start();
     }
 
     private void showFeatureScreen(String title, String detail) {
@@ -1146,6 +1165,7 @@ public class EchoesActivity extends Activity implements EchoesHelperListener {
         mReturningToMainMenu = true;
         try {
             stopGcubesHud();
+            leaveActiveOnlineRoom();
             EchoesGLSurfaceView oldView = mGLSurfaceView;
             if (oldView != null) {
                 oldView.releaseToMainMenu();
