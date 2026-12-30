@@ -430,28 +430,86 @@ public class EchoesGLSurfaceView extends GLSurfaceView implements EnterMiniGameT
                 + " seed=" + worldSeed);
 
             final String workDir = strRootPath;
+            final String nativeMapRoot = mapPath;
             final int serverPort = LOCAL_SERVER_PORT;
-            ServerService.startInProcess(serverPort, workDir, worldSeed);
+            final String selectedMapUrl = selectedLocalMapUrl;
+            final String selectedGameTypeForServer = selectedMapUrl.length() > 0
+                    ? selectedLocalGameType : "g_local";
 
-            // Poll server readiness on a dedicated background thread (never
-            // blocks the UI or GL thread). Timeout after LOCAL_SERVER_TIMEOUT_MS.
+            // Map files have to be ready before Server::init chooses its mapDir.
+            // Downloading only after the client connects would leave the server
+            // generating a generic world while the client displays map resources.
             new Thread(new Runnable() {
                 @Override
                 public void run() {
+                    if (selectedMapUrl.length() > 0) {
+                        try {
+                            NativeMapPreloader.Result prepared = NativeMapPreloader.prepareAndStage(
+                                    nativeMapRoot, workDir, selectedLocalGameType, selectedMapUrl);
+                            android.util.Log.i("EchoesGLSurfaceView", prepared.describeChunkSource());
+                            if (!prepared.hasAnvilRegionData()) {
+                                throw new java.io.IOException(prepared.describeChunkSource()
+                                        + " The local server uses Anvil region storage, so this archive cannot be used as its static world without conversion.");
+                            }
+                        } catch (Exception error) {
+                            android.util.Log.e("EchoesGLSurfaceView", "Native map preparation failed", error);
+                            final String message = error.getMessage() == null
+                                    ? "Could not prepare the selected map archive." : error.getMessage();
+                            final android.content.Context context = getContext();
+                            if (context instanceof EchoesActivity) {
+                                ((EchoesActivity) context).onLocalMapStartupFailed(message);
+                            } else {
+                                post(new Runnable() {
+                                    @Override public void run() {
+                                        android.widget.Toast.makeText(getContext(), message,
+                                                android.widget.Toast.LENGTH_LONG).show();
+                                    }
+                                });
+                            }
+                            return;
+                        }
+                    }
+
+                    if (!ServerService.startInProcess(serverPort, workDir, worldSeed, selectedGameTypeForServer)) {
+                        final android.content.Context context = getContext();
+                        if (context instanceof EchoesActivity) {
+                            ((EchoesActivity) context).onLocalMapStartupFailed("The native server could not be started.");
+                        }
+                        return;
+                    }
+
+                    // Poll readiness on a dedicated background thread. We only
+                    // connect if the authoritative server is actually RUNNING.
                     long deadline = System.currentTimeMillis() + LOCAL_SERVER_TIMEOUT_MS;
                     boolean ready = false;
                     while (System.currentTimeMillis() < deadline) {
-                        if (ServerService.isRunning()) { ready = true; break; }
-                        try { Thread.sleep(100); } catch (InterruptedException e) { return; }
+                        if (ServerService.isRunning()) {
+                            ready = true;
+                            break;
+                        }
+                        if (ServerService.nativeServerIsIdle()) {
+                            break;
+                        }
+                        try {
+                            Thread.sleep(100);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            return;
+                        }
                     }
                     if (!ready) {
                         android.util.Log.e("EchoesGLSurfaceView",
-                            "LOCAL_MODE: server failed to become ready within "
-                            + LOCAL_SERVER_TIMEOUT_MS + "ms — connecting anyway (client will retry)");
-                    } else {
-                        android.util.Log.i("EchoesGLSurfaceView", "LOCAL_MODE: server ready, entering game");
+                                "LOCAL_MODE: native server did not reach RUNNING; not connecting to an absent server");
+                        final android.content.Context context = getContext();
+                        if (context instanceof EchoesActivity) {
+                            ((EchoesActivity) context).onLocalMapStartupFailed(
+                                    "The native server failed to initialize within " + LOCAL_SERVER_TIMEOUT_MS + " ms.");
+                        }
+                        return;
                     }
 
+                    android.util.Log.i("EchoesGLSurfaceView",
+                            "LOCAL_MODE: authoritative server ready, entering " + selectedLocalGameType);
                     Dispatch localDispatch = new Dispatch();
                     localDispatch.gAddr = "127.0.0.1:" + serverPort;
                     localDispatch.name = selectedLocalPlayerName;
@@ -461,14 +519,12 @@ public class EchoesGLSurfaceView extends GLSurfaceView implements EnterMiniGameT
                     localDispatch.gameType = selectedLocalGameType;
                     localDispatch.mapName = selectedLocalMapId;
                     localDispatch.mapId = selectedLocalMapId;
-                    // Pass the selected native Blockman map archive URL into CGame::InitGame.
-                    // This enables the existing client MapManager download/validation path.
-                    // It does not convert an arbitrary resource ZIP into server-side chunks;
-                    // the authoritative local server still needs a compatible world/map provider.
-                    localDispatch.mapUrl = selectedLocalMapUrl;
+                    // Native MapManager reuses the prevalidated cache and verifies
+                    // checksums before resource loading.
+                    localDispatch.mapUrl = selectedMapUrl;
                     onEnterMiniGame(1, localDispatch);
                 }
-            }, "LocalServerReadyThread").start();
+            }, "LocalMapAndServerBootstrap").start();
         } else {
             // Original path: matchmaking via external HTTP services.
             new EnterMiniGameTask(this).executeOnExecutor(AsyncTask.SERIAL_EXECUTOR);
