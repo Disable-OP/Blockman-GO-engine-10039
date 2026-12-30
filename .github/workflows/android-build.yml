@@ -31,6 +31,7 @@ on:
       - main
       - diagnostic/trace-viewer-ui
       - feature/mapurls-profile-multiplayer
+      - feature/import-bedwars-skyblock-packages
   workflow_dispatch:
     inputs:
       build_type:
@@ -478,7 +479,7 @@ jobs:
           find "$DEST" -type f | wc -l
 
       - name: Discover, download, and stage all minigame archives
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.import_minigames == 'true'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/feature/import-bedwars-skyblock-packages') || (github.event_name == 'workflow_dispatch' && github.event.inputs.import_minigames == 'true')
         working-directory: .
         run: |
           set -euo pipefail
@@ -516,6 +517,7 @@ jobs:
               "BedWars single mode (g1061)": lambda n: bool(re.match(r"g1061", Path(n).name, re.I)),
               "BedWars two-player mode (g1062)": lambda n: bool(re.match(r"g1062", Path(n).name, re.I)),
               "BedWars 4v4v4v4 mode (g1063)": lambda n: bool(re.match(r"g1063", Path(n).name, re.I)),
+              "BedWars 10v10 mode (g1065)": lambda n: bool(re.match(r"g1065", Path(n).name, re.I)),
               "Sky Block (g1048)": lambda n: bool(re.match(r"g1048", Path(n).name, re.I)),
               "SkyBlock Mining Area (g1049)": lambda n: bool(re.match(r"g1049", Path(n).name, re.I)),
               "Jail Break (g1014)": lambda n: bool(re.match(r"g1014", Path(n).name, re.I)) and "jail" in norm(n),
