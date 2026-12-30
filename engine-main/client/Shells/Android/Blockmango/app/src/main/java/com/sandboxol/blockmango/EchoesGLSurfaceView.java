@@ -673,16 +673,65 @@ public class EchoesGLSurfaceView extends GLSurfaceView implements EnterMiniGameT
         super.onDetachedFromWindow();
     }
 
+    private boolean mNativeExitQueued = false;
+    private boolean mNativeExitFinished = false;
+    private Runnable mPendingExitCompletion;
+
     public void exitGame() {
+        exitGame(null);
+    }
+
+    /**
+     * Teardown the native client on the GL thread and run an optional completion
+     * only after the renderer has been told to destroy the current CGame.
+     * Multiple exit requests share one teardown rather than destroying it twice.
+     */
+    public void exitGame(final Runnable completion) {
+        synchronized (this) {
+            if (completion != null) {
+                if (mNativeExitFinished) {
+                    dispatchExitCompletion(completion);
+                    return;
+                }
+                mPendingExitCompletion = completion;
+            }
+            if (mNativeExitQueued) {
+                return;
+            }
+            mNativeExitQueued = true;
+        }
+
         this.queueEvent(new Runnable() {
             @Override
             public void run() {
-                EchoesRenderer renderer = EchoesGLSurfaceView.this.mEchoesRenderer;
-                if (renderer == null) return;
-                renderer.handleOnDestroy();
-                renderer.setInitOK(false);
+                try {
+                    EchoesRenderer renderer = EchoesGLSurfaceView.this.mEchoesRenderer;
+                    if (renderer != null) {
+                        renderer.handleOnDestroy();
+                        renderer.setInitOK(false);
+                    }
+                } finally {
+                    Runnable callback;
+                    synchronized (EchoesGLSurfaceView.this) {
+                        mNativeExitFinished = true;
+                        callback = mPendingExitCompletion;
+                        mPendingExitCompletion = null;
+                    }
+                    if (callback != null) {
+                        dispatchExitCompletion(callback);
+                    }
+                }
             }
         });
+    }
+
+    private void dispatchExitCompletion(final Runnable completion) {
+        final Context context = getContext();
+        if (context instanceof Activity) {
+            ((Activity) context).runOnUiThread(completion);
+        } else {
+            post(completion);
+        }
     }
 
     /**
