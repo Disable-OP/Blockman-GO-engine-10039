@@ -115,7 +115,18 @@ void serverThreadMain()
                 cfg.testGameDataDir = g_serverWorkDir;
                 cfg.mapDir = g_serverWorkDir;
                 cfg.logDir = g_serverWorkDir;
-                cfg.testScriptDir = "";                // no Lua scripts in standalone mode
+
+                // Load the checked-in Jail Break module only when its matching
+                // local game route is selected. Other IDs have no checked-in
+                // per-game script directory in this resource tree, so keep them
+                // script-disabled instead of loading an unrelated game module.
+                cfg.scriptDir = selectedGameType == "g1014"
+                        ? g_serverWorkDir + "Script/g1001_g1030/JailBreak/src"
+                        : "";
+                cfg.commonScriptDir = selectedGameType == "g1014"
+                        ? g_serverWorkDir + "Script/Common/base"
+                        : "";
+                cfg.testScriptDir = "";
                 cfg.testScriptCommonDir = "";
                 // The Android process still advertises a single local player.
                 // Remote multiplayer needs a separately deployed native RakNet server.
