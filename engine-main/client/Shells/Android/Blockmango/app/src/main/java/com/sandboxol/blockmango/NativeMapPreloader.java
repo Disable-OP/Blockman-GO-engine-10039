@@ -72,6 +72,18 @@ public final class NativeMapPreloader {
                 && new File(extractedDirectory, "checksums.md5").isFile()
                 && url.equals(readText(sourceUrlFile));
 
+        if (cacheUsable) {
+            try {
+                // A previous app crash, disk-full event, or manual file edit may
+                // have left corrupt extracted files under a valid URL marker.
+                // Do not stage those bytes into the authoritative server world.
+                verifyNativeChecksums(extractedDirectory);
+            } catch (IOException invalidCache) {
+                Log.w(TAG, "Discarding cached map with failed checksums: " + invalidCache.getMessage());
+                cacheUsable = false;
+            }
+        }
+
         if (!cacheUsable) {
             deleteTree(partialFile);
             deleteTree(partialUrlFile);
