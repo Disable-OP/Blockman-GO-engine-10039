@@ -57,12 +57,20 @@ public class EchoesGLSurfaceView extends GLSurfaceView implements EnterMiniGameT
     private static volatile String selectedLocalMapId = "local";
     private static volatile String selectedLocalMapUrl = "";
     private static volatile String selectedLocalPlayerName = "Player";
+    private static volatile boolean selectedRemoteMode = false;
+    private static volatile String selectedRemoteAddress = "";
+    private static volatile String selectedRemoteToken = "";
+    private static volatile long selectedRemoteUserId = 1L;
 
     public static void setSelectedLocalGame(String gameType, String mapId) {
         setSelectedLocalGame(gameType, mapId, "", "Player");
     }
 
     public static void setSelectedLocalGame(String gameType, String mapId, String mapUrl, String playerName) {
+        selectedRemoteMode = false;
+        selectedRemoteAddress = "";
+        selectedRemoteToken = "";
+        selectedRemoteUserId = 1L;
         if (gameType == null || !gameType.matches("g[0-9]{3,5}")) {
             selectedLocalGameType = "g_local";
             selectedLocalMapId = "local";
@@ -78,6 +86,30 @@ public class EchoesGLSurfaceView extends GLSurfaceView implements EnterMiniGameT
         selectedLocalPlayerName = normalizePlayerName(playerName);
         Log.i("EchoesGLSurfaceView", "Selected local route game=" + selectedLocalGameType
                 + " map=" + selectedLocalMapId + " mapUrlConfigured=" + (selectedLocalMapUrl.length() > 0));
+    }
+
+    /**
+     * Configures a remote native RakNet route returned by the authenticated
+     * multiplayer lobby. The room API does not proxy gameplay packets; host:port
+     * must point directly to a deployed native server that speaks this protocol.
+     */
+    public static boolean setSelectedRemoteGame(String gameType, String mapId, String mapUrl,
+                                                String playerName, String host, int port,
+                                                String bearerToken, long numericUserId) {
+        if (host == null || !host.trim().matches("[A-Za-z0-9.-]{1,253}")
+                || port < 1 || port > 65535
+                || bearerToken == null || bearerToken.length() == 0) {
+            Log.e("EchoesGLSurfaceView", "Rejected invalid remote server route.");
+            return false;
+        }
+        setSelectedLocalGame(gameType, mapId, mapUrl, playerName);
+        selectedRemoteAddress = host.trim() + ":" + port;
+        selectedRemoteToken = bearerToken;
+        selectedRemoteUserId = numericUserId > 0L ? numericUserId : 1L;
+        selectedRemoteMode = true;
+        Log.i("EchoesGLSurfaceView", "Selected remote native route " + selectedRemoteAddress
+                + " for " + selectedLocalGameType);
+        return true;
     }
 
     private static String normalizePlayerName(String value) {
@@ -398,6 +430,26 @@ public class EchoesGLSurfaceView extends GLSurfaceView implements EnterMiniGameT
         this.mapPath = mapPath;
         this.width = nWidth;
         this.height = nHeight;
+
+        if (selectedRemoteMode && selectedRemoteAddress.length() > 0) {
+            // Authenticated lobby metadata supplies the native UDP endpoint.
+            // Gameplay packets go directly from this device to the VPS; Vercel
+            // only hosts account/room HTTP endpoints and is not the UDP transport.
+            Dispatch remoteDispatch = new Dispatch();
+            remoteDispatch.gAddr = selectedRemoteAddress;
+            remoteDispatch.name = selectedLocalPlayerName;
+            remoteDispatch.userId = selectedRemoteUserId;
+            remoteDispatch.signature = selectedRemoteToken;
+            remoteDispatch.timestamp = System.currentTimeMillis() / 1000L;
+            remoteDispatch.gameType = selectedLocalGameType;
+            remoteDispatch.mapName = selectedLocalMapId;
+            remoteDispatch.mapId = selectedLocalMapId;
+            remoteDispatch.mapUrl = selectedLocalMapUrl;
+            Log.i("EchoesGLSurfaceView", "Connecting to configured remote native server: "
+                    + selectedRemoteAddress + " game=" + selectedLocalGameType);
+            onEnterMiniGame(1, remoteDispatch);
+            return;
+        }
 
         if (LOCAL_MODE) {
             // ---- Standalone local mode (no PC, no external tools) ----
