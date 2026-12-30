@@ -1,6 +1,7 @@
 #include "MapManager.h"
 #include <fstream>
 #include <algorithm>
+#include <iterator>
 #include <string>
 #include "cpr/cpr.h"
 #include "Resource/ZipArchive.h"
@@ -365,11 +366,7 @@ namespace GameClient
 					resumePartial = false;
 					REJECT_PROMISE_ON_FAIL(writeExactTextFile(tempUrlPath, std::string(mapUrl.c_str())),
 						promise, "failed to persist map download source URL");
-					res = cpr::Get(
-						cpr::Url(mapUrl.c_str()),
-						cpr::ConnectTimeout(std::chrono::seconds(10)),
-						cpr::Timeout(180000),
-						cpr::XferInfo(progressCallback));
+					// The common full-download path below performs exactly one retry.
 				}
 			}
 		}
