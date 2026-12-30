@@ -81,6 +81,17 @@ std::atomic<int64_t> g_serverWorldSeed{0};
 std::atomic<bool>    g_serverStopRequested{false};
 int                  g_serverWorldType = 0;  // 0 = TERRAIN_TYPE_DEFAULT (vanilla overworld)
 
+// getFilesDir().getAbsolutePath() does not include a trailing separator.
+// Keep the asset paths valid whether the caller supplied one or not.
+std::string joinWorkPath(const std::string& base, const char* relative)
+{
+        if (base.empty()) return std::string(relative ? relative : "");
+        std::string result = base;
+        if (result[result.size() - 1] != '/') result += "/";
+        result += (relative ? relative : "");
+        return result;
+}
+
 // The server thread boots Server with a synthesised standalone config:
 //   - DISABLE_ROOM=1  (no external room server)
 //   - All HTTP endpoints stubbed to localhost:1 (server runs without any
@@ -121,10 +132,10 @@ void serverThreadMain()
                 // per-game script directory in this resource tree, so keep them
                 // script-disabled instead of loading an unrelated game module.
                 cfg.scriptDir = selectedGameType == "g1014"
-                        ? g_serverWorkDir + "Script/g1001_g1030/JailBreak/src"
+                        ? joinWorkPath(g_serverWorkDir, "Script/g1001_g1030/JailBreak/src")
                         : "";
                 cfg.commonScriptDir = selectedGameType == "g1014"
-                        ? g_serverWorkDir + "Script/Common/base"
+                        ? joinWorkPath(g_serverWorkDir, "Script/Common/base")
                         : "";
                 cfg.testScriptDir = "";
                 cfg.testScriptCommonDir = "";
